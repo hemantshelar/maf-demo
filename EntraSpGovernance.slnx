@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/" />
+  <Folder Name="/src/EntraSpGovernance/">
+    <Project Path="src/EntraSpGovernance/EntraSpGovernance.Chat/EntraSpGovernance.Chat.csproj" />
+    <Project Path="src/EntraSpGovernance/EntraSpGovernance.Cli/EntraSpGovernance.Cli.csproj" />
+    <Project Path="src/EntraSpGovernance/EntraSpGovernance.Core.Tests/EntraSpGovernance.Core.Tests.csproj" />
+    <Project Path="src/EntraSpGovernance/EntraSpGovernance.Core/EntraSpGovernance.Core.csproj" />
+  </Folder>
+</Solution>
