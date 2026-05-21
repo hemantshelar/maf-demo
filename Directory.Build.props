@@ -3,7 +3,5 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
-    <!-- Shared across Cli + Chat: one "Manage User Secrets" store in Visual Studio -->
-    <UserSecretsId>e95ff8a9-0762-4757-b605-87378693f08f</UserSecretsId>
   </PropertyGroup>
 </Project>

@@ -17,12 +17,6 @@ public sealed class GraphConfigurationProvider
         _configSource = source;
     }
 
-    public GraphConfigurationProvider(IConfiguration configuration, string configSource)
-    {
-        _configuration = configuration;
-        _configSource = configSource;
-    }
-
     public string ConfigSource => _configSource;
 
     public int GraphPageSize =>
@@ -46,16 +40,7 @@ public sealed class GraphConfigurationProvider
         if (validateToken)
             await GraphAuthValidator.ValidateAsync(opts, cancellationToken);
 
-        return CreateGraphServiceClientFromOptions(opts);
-    }
-
-    public GraphServiceClient CreateGraphServiceClient() =>
-        CreateGraphServiceClientFromOptions(GetAppRegMafDemoOptions());
-
-    private static GraphServiceClient CreateGraphServiceClientFromOptions(AppRegMafDemoOptions opts)
-    {
         var credential = new ClientSecretCredential(opts.TenantId, opts.ClientId, opts.ClientSecret);
         return new GraphServiceClient(credential, scopes: ["https://graph.microsoft.com/.default"]);
     }
-
 }

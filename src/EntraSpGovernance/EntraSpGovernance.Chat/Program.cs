@@ -12,7 +12,6 @@ Console.WriteLine();
 var hostAssembly = Assembly.GetExecutingAssembly();
 var graphConfig = new GraphConfigurationProvider(hostAssembly);
 Console.WriteLine($"Graph config: {graphConfig.ConfigSource}");
-Console.WriteLine($"User Secrets file: {AppConfigurationBuilder.GetUserSecretsFilePath()}");
 
 GraphServiceClient graphClient;
 try

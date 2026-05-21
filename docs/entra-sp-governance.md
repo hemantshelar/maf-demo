@@ -17,13 +17,9 @@ Audit Microsoft Entra ID service principals using deterministic Microsoft Graph 
 
 1. In Solution Explorer, right-click **EntraSpGovernance.Chat** or **EntraSpGovernance.Cli** → **Manage User Secrets**.
 2. Paste the structure from [`src/EntraSpGovernance/user-secrets.template.json`](../src/EntraSpGovernance/user-secrets.template.json) and fill in your values.
-3. Both projects share the same User Secrets store (`UserSecretsId` in `Directory.Build.props`).
+3. Both **Cli** and **Chat** csproj files declare the same `<UserSecretsId>` (built-in .NET user secrets). Visual Studio reads this automatically — no hardcoded id in code.
 
-On Windows the file is stored at:
-
-`%APPDATA%\Microsoft\UserSecrets\e95ff8a9-0762-4757-b605-87378693f08f\secrets.json`
-
-The app prints this path at startup as `User Secrets file: ...`.
+The app prints the resolved path at startup (`User Secrets file: ...`), derived from the host assembly's `UserSecretsId` attribute generated at build time.
 
 **Do not** commit User Secrets to git. The repo-root `secrets.json` is no longer read by the application.
 
