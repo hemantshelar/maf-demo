@@ -8,4 +8,6 @@ public sealed class ManifestTagMatchDto
     public IReadOnlyList<string> Tags { get; set; } = [];
     public string? ServicePrincipalId { get; set; }
     public string? ServicePrincipalDisplayName { get; set; }
+    public string? MatchedAttributeKey { get; set; }
+    public string? MatchedAttributeValue { get; set; }
 }

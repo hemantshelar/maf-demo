@@ -7,11 +7,39 @@ public static class CredentialAnalyzer
 {
     public const int DefaultAuditLimit = 100;
     public const int MaxLimit = 500;
+    public const int MaxExpiringWithinDays = 3650;
 
     public static int NormalizeLimit(int? limit, int defaultLimit = DefaultAuditLimit) =>
         limit is null or <= 0
             ? defaultLimit
             : Math.Min(limit.Value, MaxLimit);
+
+    public static int NormalizeExpiringDays(int days)
+    {
+        if (days <= 0)
+            throw new ArgumentOutOfRangeException(nameof(days), "days must be positive.");
+        if (days > MaxExpiringWithinDays)
+            throw new ArgumentOutOfRangeException(
+                nameof(days),
+                $"days must be at most {MaxExpiringWithinDays} (about ten years).");
+        return days;
+    }
+
+    public static int ParseExpiringDays(string? days, int defaultDays = 5)
+    {
+        if (string.IsNullOrWhiteSpace(days))
+            return NormalizeExpiringDays(defaultDays);
+
+        var trimmed = days.Trim();
+        if (int.TryParse(trimmed, out var parsed))
+            return NormalizeExpiringDays(parsed);
+
+        var digits = new string(trimmed.Where(char.IsDigit).ToArray());
+        if (digits.Length > 0 && int.TryParse(digits, out parsed))
+            return NormalizeExpiringDays(parsed);
+
+        return NormalizeExpiringDays(defaultDays);
+    }
 
     public static IEnumerable<CredentialSummaryDto> FromPasswordCredentials(
         IEnumerable<PasswordCredential>? credentials,

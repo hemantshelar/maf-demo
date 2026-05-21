@@ -8,6 +8,7 @@ public enum AuditCheckType
     ZeroActiveSecrets,
     Certificates,
     ManifestTag,
+    ManifestAttribute,
     OrphanSp,
     Search,
     FullAudit

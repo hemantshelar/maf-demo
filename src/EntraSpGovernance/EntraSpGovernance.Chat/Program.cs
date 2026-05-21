@@ -2,7 +2,9 @@
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using Microsoft.Graph;
+using Microsoft.Kiota.Abstractions;
 using EntraSpGovernance.Core.Agents;
+using EntraSpGovernance.Core.Chat;
 using EntraSpGovernance.Core.Configuration;
 using EntraSpGovernance.Core.Graph;
 
@@ -60,6 +62,16 @@ while (true)
 
     try
     {
+        var (handled, direct) = await ChatQueryRouter.TryHandleAsync(input, graphService);
+        if (handled && direct is not null)
+        {
+            Console.WriteLine();
+            Console.WriteLine(direct);
+            Console.WriteLine();
+            history.Add(new ChatMessage(ChatRole.Assistant, direct));
+            continue;
+        }
+
         var response = await agent.RunAsync(history);
         var text = response.Text ?? response.ToString();
         Console.WriteLine();
@@ -69,13 +81,28 @@ while (true)
     }
     catch (Exception ex)
     {
-        var msg = ex.Message.Contains("Graph", StringComparison.OrdinalIgnoreCase) ||
-                  ex.Message.Contains("AADSTS", StringComparison.OrdinalIgnoreCase) ||
-                  ex.InnerException?.Message.Contains("AADSTS", StringComparison.OrdinalIgnoreCase) == true
-            ? GraphAuthValidator.BuildHelpMessage(ex)
-            : ex.Message;
+        var msg = FormatChatError(ex);
         Console.Error.WriteLine($"Error: {msg}");
     }
+}
+
+static string FormatChatError(Exception ex)
+{
+    for (var current = ex; current is not null; current = current.InnerException)
+    {
+        if (current is ApiException apiEx)
+            return $"Graph request failed ({apiEx.ResponseStatusCode}): {apiEx.Message}";
+    }
+
+    if (ex is ArgumentOutOfRangeException or ArgumentException)
+        return ex.Message;
+
+    if (ex.Message.Contains("Graph", StringComparison.OrdinalIgnoreCase) ||
+        ex.Message.Contains("AADSTS", StringComparison.OrdinalIgnoreCase) ||
+        ex.InnerException?.Message.Contains("AADSTS", StringComparison.OrdinalIgnoreCase) == true)
+        return GraphAuthValidator.BuildHelpMessage(ex);
+
+    return ex.Message;
 }
 
 return 0;

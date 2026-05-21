@@ -4,6 +4,7 @@ using Azure.Identity;
 using EntraSpGovernance.Core.Audits;
 using EntraSpGovernance.Core.Configuration;
 using EntraSpGovernance.Core.Graph;
+using EntraSpGovernance.Core.Models;
 using EntraSpGovernance.Core.Reporting;
 
 var root = new RootCommand("Entra ID service principal governance audits");
@@ -16,7 +17,22 @@ var outputOption = new Option<string>("--output")
 
 var checkOption = new Option<string?>("--check")
 {
-    Description = "Single check: expired-secrets, zero-secrets, certificates, tag, orphan-sp, expiring, all-secrets-expired"
+    Description = "Single check: expired-secrets, zero-secrets, certificates, tag, manifest-attribute, no-manifest-tags, orphan-sp, expiring, app-expiring, all-secrets-expired, app-registrations"
+};
+
+var attributeKeyOption = new Option<string?>("--attribute-key")
+{
+    Description = "Manifest attribute key for manifest-attribute check (e.g. ApplicationOwner)"
+};
+
+var valueOption = new Option<string?>("--value")
+{
+    Description = "Search value for manifest-attribute check"
+};
+
+var matchOption = new Option<string?>("--match")
+{
+    Description = "Match mode for manifest-attribute: exact, contains, startsWith (default exact)"
 };
 
 var tagOption = new Option<string?>("--tag")
@@ -44,6 +60,9 @@ var auditCommand = new Command("audit", "Run Entra SP governance audits");
 auditCommand.Options.Add(outputOption);
 auditCommand.Options.Add(checkOption);
 auditCommand.Options.Add(tagOption);
+auditCommand.Options.Add(attributeKeyOption);
+auditCommand.Options.Add(valueOption);
+auditCommand.Options.Add(matchOption);
 auditCommand.Options.Add(daysOption);
 auditCommand.Options.Add(csvOption);
 auditCommand.Options.Add(failOption);
@@ -53,6 +72,9 @@ auditCommand.SetAction(async parseResult =>
     var output = parseResult.GetValue(outputOption);
     var check = parseResult.GetValue(checkOption);
     var tag = parseResult.GetValue(tagOption);
+    var attributeKey = parseResult.GetValue(attributeKeyOption);
+    var searchValue = parseResult.GetValue(valueOption);
+    var match = parseResult.GetValue(matchOption);
     var days = parseResult.GetValue(daysOption);
     var csv = parseResult.GetValue(csvOption);
     var failOnFindings = parseResult.GetValue(failOption);
@@ -118,6 +140,33 @@ auditCommand.SetAction(async parseResult =>
                 findings = tagged.Count;
                 break;
 
+            case "manifest-attribute":
+                if (string.IsNullOrWhiteSpace(attributeKey) || string.IsNullOrWhiteSpace(searchValue))
+                {
+                    Console.Error.WriteLine("--attribute-key and --value are required for manifest-attribute check.");
+                    Environment.ExitCode = 2;
+                    return;
+                }
+
+                var mode = ManifestTagParser.ParseMatchMode(match);
+                var byAttr = await new ManifestAttributeAudit(service).RunAsync(
+                    attributeKey, searchValue, mode);
+                writtenPath = await AuditReportExporter.WriteJsonReportAsync(byAttr, output!, "manifest-attribute");
+                Console.WriteLine($"Matches ({mode}): {byAttr.Count}");
+                foreach (var m in byAttr)
+                    Console.WriteLine($"  - {m.ApplicationDisplayName} ({m.AppId}) [{m.MatchedAttributeKey}={m.MatchedAttributeValue}]");
+                findings = byAttr.Count;
+                break;
+
+            case "no-manifest-tags":
+                var noTags = await new AppRegistrationsWithoutTagsAudit(service).RunAsync(includeList: true);
+                writtenPath = await AuditReportExporter.WriteJsonReportAsync(noTags, output!, "no-manifest-tags");
+                Console.WriteLine($"App registrations without manifest tags: {noTags.Count}");
+                foreach (var app in noTags.Items)
+                    Console.WriteLine($"  - {app.DisplayName} ({app.AppId})");
+                findings = noTags.Count;
+                break;
+
             case "orphan-sp":
                 var orphans = await new OrphanAppWithoutSpAudit(service).RunAsync();
                 writtenPath = await AuditReportExporter.WriteJsonReportAsync(orphans, output!, "orphan-sp");
@@ -128,6 +177,15 @@ auditCommand.SetAction(async parseResult =>
                 var expiring = await service.GetSecretsExpiringWithinDaysAsync(days);
                 writtenPath = await AuditReportExporter.WriteJsonReportAsync(expiring, output!, "expiring-secrets");
                 findings = expiring.Count;
+                break;
+
+            case "app-expiring":
+                var appExpiring = await new AppRegistrationsExpiringSecretsAudit(service).RunAsync(days);
+                writtenPath = await AuditReportExporter.WriteJsonReportAsync(appExpiring, output!, "app-expiring-secrets");
+                Console.WriteLine($"App registrations with secrets expiring within {days} day(s): {appExpiring.Count}");
+                foreach (var app in appExpiring.Items)
+                    Console.WriteLine($"  - {app.DisplayName} ({app.AppId}) expires in {app.DaysUntilExpiry} day(s)");
+                findings = appExpiring.Count;
                 break;
 
             case "all-secrets-expired":

@@ -26,9 +26,19 @@ public sealed class AgentRegistration
         - "App registration" = Microsoft Graph application object. Use count_app_registrations or list_app_registrations.
         - "Service principal" / "enterprise application" = servicePrincipal object. Use count_service_principals or search_service_principals.
         - App registrations and service principals are NOT the same count. Do NOT use search_service_principals to count app registrations.
+        - App registration client secrets (Certificates & secrets on the app): get_app_registrations_with_secrets_expiring_within_days (works for any day window: 5, 365, 1000). Pass days as a number string.
+        - Do NOT use get_secrets_expiring_within_days when the user says app registration — it misses orphan apps and may fail for large day values.
         
         For "how many app registrations": call count_app_registrations (includeList true to show names).
         Never pass limit=1 when the user asks for a total count.
+        
+        Manifest tags (application.tags) use Key: value strings, often comma-separated (e.g. ApplicationOwner: a@x.com,b@y.com).
+        - Full literal tag string (e.g. "Environment: DEV"): get_service_principals_by_manifest_tag.
+        - Filter by attribute key + value (find apps where owner email contains hemant): get_app_registrations_by_manifest_attribute (requires attributeKey AND value; not for lookup by app name).
+        - Tags/owner for one named app (e.g. who owns APP_REG_MAF_DEMO): get_app_registration_manifest_attributes(displayName=...).
+        - Discovery: list_manifest_attribute_keys, list_manifest_attribute_values (only from apps that already have key:value tags).
+        - Empty or missing tags array: get_app_registrations_without_manifest_tags. Do NOT infer tag coverage from list_manifest_attribute_keys.
+        Match modes: "exactly" -> exact; "starts with" / "init" -> startsWith; "contains" -> contains.
         
         Refuse requests to create, update, delete secrets, app registrations, or run arbitrary Graph queries.
         After a tool returns, answer in plain language with the numeric count and names from the tool result.
@@ -38,11 +48,17 @@ public sealed class AgentRegistration
     [
         AIFunctionFactory.Create(GetExpiredSecrets),
         AIFunctionFactory.Create(GetSecretsExpiringWithinDays),
+        AIFunctionFactory.Create(GetAppRegistrationsWithSecretsExpiringWithinDays),
         AIFunctionFactory.Create(CountServicePrincipalsAllSecretsExpired),
         AIFunctionFactory.Create(GetZeroActiveSecrets),
         AIFunctionFactory.Create(GetServicePrincipalsWithCertificates),
         AIFunctionFactory.Create(GetServicePrincipalCredentialDetail),
         AIFunctionFactory.Create(GetServicePrincipalsByManifestTag),
+        AIFunctionFactory.Create(GetAppRegistrationsByManifestAttribute),
+        AIFunctionFactory.Create(GetAppRegistrationManifestAttributes),
+        AIFunctionFactory.Create(ListManifestAttributeKeys),
+        AIFunctionFactory.Create(ListManifestAttributeValues),
+        AIFunctionFactory.Create(GetAppRegistrationsWithoutManifestTags),
         AIFunctionFactory.Create(CountAppRegistrations),
         AIFunctionFactory.Create(ListAppRegistrations),
         AIFunctionFactory.Create(CountServicePrincipals),
@@ -58,12 +74,22 @@ public sealed class AgentRegistration
         CancellationToken cancellationToken = default) =>
         _graph.GetExpiredSecretsAsync(limit, cancellationToken);
 
-    [Description("SPs with a secret expiring within the next N days.")]
+    [Description("Enterprise applications (service principals) with a client secret expiring within N days. Misses orphan app registrations.")]
     private Task<IReadOnlyList<ServicePrincipalAuditDto>> GetSecretsExpiringWithinDays(
-        [Description("Number of days ahead (e.g. 1 for tomorrow).")] int days = 1,
+        [Description("Number of days ahead (e.g. 5 for next five days).")] int days = 1,
         int? limit = null,
         CancellationToken cancellationToken = default) =>
         _graph.GetSecretsExpiringWithinDaysAsync(days, limit, cancellationToken);
+
+    [Description("App registrations whose client secret expires within N days. REQUIRED for app registration expiry questions (5, 365, 1000, etc.). Returns count and list.")]
+    private Task<CountResultDto<ApplicationRegistrationCredentialAuditDto>> GetAppRegistrationsWithSecretsExpiringWithinDays(
+        [Description("Days ahead as number, e.g. 5, 365, or 1000 (max 3650).")] string days = "5",
+        int? limit = null,
+        CancellationToken cancellationToken = default) =>
+        _graph.GetAppRegistrationsWithSecretsExpiringWithinDaysAsync(
+            CredentialAnalyzer.ParseExpiringDays(days),
+            limit,
+            cancellationToken);
 
     [Description("Count of SPs where every client secret is expired.")]
     private Task<CountResultDto<ServicePrincipalAuditDto>> CountServicePrincipalsAllSecretsExpired(
@@ -91,12 +117,51 @@ public sealed class AgentRegistration
         CancellationToken cancellationToken = default) =>
         _graph.GetServicePrincipalCredentialDetailAsync(servicePrincipalId, appId, cancellationToken);
 
-    [Description("Enterprise apps linked to app registrations with a manifest tag.")]
+    [Description("Enterprise apps linked to app registrations whose manifest tag equals the full tag string exactly (e.g. tag='Environment: DEV').")]
     private Task<IReadOnlyList<ManifestTagMatchDto>> GetServicePrincipalsByManifestTag(
         string tag,
         int? limit = null,
         CancellationToken cancellationToken = default) =>
         _graph.GetServicePrincipalsByManifestTagAsync(tag, limit, cancellationToken);
+
+    [Description("Find app registrations by manifest attribute key and search value (e.g. key=ApplicationOwner, value=hemant@email.com). NOT for who owns a named app — use get_app_registration_manifest_attributes.")]
+    private Task<IReadOnlyList<ManifestTagMatchDto>> GetAppRegistrationsByManifestAttribute(
+        [Description("Attribute key, e.g. ApplicationOwner, Environment, BU.")] string attributeKey,
+        [Description("Search text (email, DEV, hemant, etc.).")] string value,
+        [Description("exact, contains, or startsWith.")] string? matchMode = null,
+        int? limit = null,
+        CancellationToken cancellationToken = default) =>
+        _graph.GetAppRegistrationsByManifestAttributeAsync(
+            attributeKey,
+            value,
+            ManifestTagParser.ParseMatchMode(matchMode),
+            limit,
+            cancellationToken);
+
+    [Description("Manifest tags and parsed attributes for one app registration by exact displayName or appId (client id). Use for 'who is the application owner of APP_REG_MAF_DEMO'.")]
+    private Task<ApplicationManifestAttributesDto?> GetAppRegistrationManifestAttributes(
+        [Description("Exact app registration display name, e.g. APP_REG_MAF_DEMO.")] string? displayName = null,
+        [Description("Application (client) ID GUID.")] string? appId = null,
+        CancellationToken cancellationToken = default) =>
+        _graph.GetAppRegistrationManifestAttributesAsync(displayName, appId, cancellationToken);
+
+    [Description("Distinct key:value attribute keys found on apps that have manifest tags. Does NOT list apps without tags; use get_app_registrations_without_manifest_tags for that.")]
+    private Task<IReadOnlyList<string>> ListManifestAttributeKeys(
+        CancellationToken cancellationToken = default) =>
+        _graph.ListManifestAttributeKeysAsync(cancellationToken);
+
+    [Description("App registrations with empty or missing application.tags (e.g. tags: []). Use for 'no tags', 'without tags', 'empty tags'.")]
+    private Task<CountResultDto<ApplicationRegistrationDto>> GetAppRegistrationsWithoutManifestTags(
+        [Description("Include display names and appIds in the response.")] bool includeList = true,
+        int? limit = null,
+        CancellationToken cancellationToken = default) =>
+        _graph.GetAppRegistrationsWithoutManifestTagsAsync(includeList, limit, cancellationToken);
+
+    [Description("Distinct values for one manifest attribute key (comma-separated tokens expanded).")]
+    private Task<IReadOnlyList<string>> ListManifestAttributeValues(
+        string attributeKey,
+        CancellationToken cancellationToken = default) =>
+        _graph.ListManifestAttributeValuesAsync(attributeKey, cancellationToken);
 
     [Description("Count app registrations (Entra App registrations blade). NOT service principals.")]
     private Task<CountResultDto<ApplicationRegistrationDto>> CountAppRegistrations(

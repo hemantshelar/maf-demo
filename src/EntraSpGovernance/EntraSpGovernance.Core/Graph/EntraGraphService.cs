@@ -51,8 +51,7 @@ public sealed class EntraGraphService
         int? limit = null,
         CancellationToken cancellationToken = default)
     {
-        if (days <= 0)
-            throw new ArgumentOutOfRangeException(nameof(days), "days must be positive.");
+        days = CredentialAnalyzer.NormalizeExpiringDays(days);
 
         var cap = CredentialAnalyzer.NormalizeLimit(limit);
         var utcNow = DateTimeOffset.UtcNow;
@@ -80,6 +79,53 @@ public sealed class EntraGraphService
         }
 
         return results;
+    }
+
+    public async Task<CountResultDto<ApplicationRegistrationCredentialAuditDto>>
+        GetAppRegistrationsWithSecretsExpiringWithinDaysAsync(
+        int days,
+        int? limit = null,
+        CancellationToken cancellationToken = default)
+    {
+        days = CredentialAnalyzer.NormalizeExpiringDays(days);
+
+        var cap = CredentialAnalyzer.NormalizeLimit(limit);
+        var utcNow = DateTimeOffset.UtcNow;
+        var count = 0;
+        var items = new List<ApplicationRegistrationCredentialAuditDto>();
+
+        await foreach (var app in StreamApplicationsAsync(cancellationToken: cancellationToken))
+        {
+            if (string.IsNullOrEmpty(app.Id))
+                continue;
+
+            var full = await GetApplicationByObjectIdAsync(app.Id, cancellationToken);
+            var secrets = CredentialAnalyzer
+                .FromPasswordCredentials(full?.PasswordCredentials, "application", utcNow)
+                .ToList();
+            var expiring = CredentialAnalyzer.GetExpiringWithinDays(secrets, days, utcNow).ToList();
+            if (expiring.Count == 0)
+                continue;
+
+            count++;
+            if (items.Count < cap)
+            {
+                items.Add(new ApplicationRegistrationCredentialAuditDto
+                {
+                    ApplicationId = app.Id ?? string.Empty,
+                    AppId = app.AppId ?? string.Empty,
+                    DisplayName = app.DisplayName ?? string.Empty,
+                    ExpiringSecrets = expiring,
+                    DaysUntilExpiry = expiring.Min(e => e.DaysUntilExpiry)
+                });
+            }
+        }
+
+        return new CountResultDto<ApplicationRegistrationCredentialAuditDto>
+        {
+            Count = count,
+            Items = items
+        };
     }
 
     public async Task<CountResultDto<ServicePrincipalAuditDto>> CountAllSecretsExpiredAsync(
@@ -278,6 +324,178 @@ public sealed class EntraGraphService
         return results;
     }
 
+    public async Task<IReadOnlyList<ManifestTagMatchDto>> GetAppRegistrationsByManifestAttributeAsync(
+        string attributeKey,
+        string value,
+        ManifestAttributeMatchMode matchMode = ManifestAttributeMatchMode.Exact,
+        int? limit = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(attributeKey))
+            throw new ArgumentException("attributeKey is required.", nameof(attributeKey));
+        if (string.IsNullOrWhiteSpace(value))
+            throw new ArgumentException("value is required.", nameof(value));
+
+        var cap = CredentialAnalyzer.NormalizeLimit(limit);
+        var spByAppId = await LoadServicePrincipalsByAppIdAsync(cancellationToken);
+        var tagPrefix = $"{attributeKey.Trim()}:";
+        var results = new List<ManifestTagMatchDto>();
+
+        await foreach (var app in StreamApplicationsAsync(tagPrefix, cancellationToken))
+        {
+            if (results.Count >= cap)
+                break;
+
+            var tags = app.Tags ?? [];
+            string? matchedSegment = null;
+            var matched = false;
+
+            foreach (var tag in tags)
+            {
+                if (ManifestTagParser.MatchesAttribute(tag, attributeKey, value, matchMode, out matchedSegment))
+                {
+                    matched = true;
+                    break;
+                }
+            }
+
+            if (!matched)
+                continue;
+
+            spByAppId.TryGetValue(app.AppId ?? string.Empty, out var sp);
+            results.Add(new ManifestTagMatchDto
+            {
+                ApplicationId = app.Id ?? string.Empty,
+                AppId = app.AppId ?? string.Empty,
+                ApplicationDisplayName = app.DisplayName ?? string.Empty,
+                Tags = tags,
+                ServicePrincipalId = sp?.Id,
+                ServicePrincipalDisplayName = sp?.DisplayName,
+                MatchedAttributeKey = attributeKey.Trim(),
+                MatchedAttributeValue = matchedSegment
+            });
+        }
+
+        return results;
+    }
+
+    public async Task<ApplicationManifestAttributesDto?> GetAppRegistrationManifestAttributesAsync(
+        string? displayName = null,
+        string? appId = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(displayName) && string.IsNullOrWhiteSpace(appId))
+            throw new ArgumentException("displayName or appId is required.");
+
+        Application? app;
+        if (!string.IsNullOrWhiteSpace(appId))
+        {
+            app = await GetApplicationByAppIdAsync(appId, cancellationToken);
+        }
+        else
+        {
+            var response = await GraphRetryHelper.ExecuteWithRetryAsync(
+                ct => _graph.Applications.GetAsync(req =>
+                {
+                    req.QueryParameters.Filter = $"displayName eq '{EscapeOData(displayName!)}'";
+                    req.QueryParameters.Select = ["id", "appId", "displayName", "tags"];
+                    req.QueryParameters.Top = 2;
+                }, ct),
+                cancellationToken);
+
+            var matches = response?.Value ?? [];
+            if (matches.Count == 0)
+                return null;
+            if (matches.Count > 1)
+                throw new InvalidOperationException(
+                    $"Multiple app registrations named '{displayName}'. Use appId to disambiguate.");
+
+            app = matches[0];
+        }
+
+        if (app is null)
+            return null;
+
+        var rawTags = app.Tags ?? [];
+        return new ApplicationManifestAttributesDto
+        {
+            ApplicationId = app.Id ?? string.Empty,
+            AppId = app.AppId ?? string.Empty,
+            DisplayName = app.DisplayName ?? string.Empty,
+            RawTags = rawTags,
+            Attributes = ManifestTagParser.ParseAttributes(rawTags)
+        };
+    }
+
+    public async Task<IReadOnlyList<string>> ListManifestAttributeKeysAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        await foreach (var app in StreamApplicationsAsync(cancellationToken: cancellationToken))
+        {
+            foreach (var tag in app.Tags ?? [])
+            {
+                if (ManifestTagParser.TryParseKeyValue(tag, out var key, out _))
+                    keys.Add(key);
+            }
+        }
+
+        return keys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    public async Task<IReadOnlyList<string>> ListManifestAttributeValuesAsync(
+        string attributeKey,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(attributeKey))
+            throw new ArgumentException("attributeKey is required.", nameof(attributeKey));
+
+        var values = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        await foreach (var app in StreamApplicationsAsync(cancellationToken: cancellationToken))
+        {
+            foreach (var tag in app.Tags ?? [])
+            {
+                if (!ManifestTagParser.TryParseKeyValue(tag, out var key, out var valuePart))
+                    continue;
+                if (!key.Equals(attributeKey.Trim(), StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                foreach (var token in ManifestTagParser.EnumerateValueTokens(valuePart))
+                    values.Add(token);
+            }
+        }
+
+        return values.OrderBy(v => v, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    public async Task<CountResultDto<ApplicationRegistrationDto>> GetAppRegistrationsWithoutManifestTagsAsync(
+        bool includeList = true,
+        int? limit = null,
+        CancellationToken cancellationToken = default)
+    {
+        var listCap = CredentialAnalyzer.NormalizeLimit(limit);
+        var count = 0;
+        var items = new List<ApplicationRegistrationDto>();
+
+        await foreach (var app in StreamApplicationsAsync(cancellationToken: cancellationToken))
+        {
+            if (ManifestTagParser.HasManifestTags(app.Tags))
+                continue;
+
+            count++;
+            if (includeList && items.Count < listCap)
+                items.Add(MapApplication(app));
+        }
+
+        return new CountResultDto<ApplicationRegistrationDto>
+        {
+            Count = count,
+            Items = includeList ? items : []
+        };
+    }
+
     public async Task<CountResultDto<ApplicationRegistrationDto>> CountApplicationRegistrationsAsync(
         bool includeList = true,
         int? limit = null,
@@ -287,7 +505,7 @@ public sealed class EntraGraphService
         var count = 0;
         var items = new List<ApplicationRegistrationDto>();
 
-        await foreach (var app in StreamApplicationsAsync(cancellationToken))
+        await foreach (var app in StreamApplicationsAsync(cancellationToken: cancellationToken))
         {
             count++;
             if (includeList && items.Count < listCap)
@@ -308,7 +526,7 @@ public sealed class EntraGraphService
         var cap = CredentialAnalyzer.NormalizeLimit(limit, defaultLimit: 500);
         var results = new List<ApplicationRegistrationDto>();
 
-        await foreach (var app in StreamApplicationsAsync(cancellationToken))
+        await foreach (var app in StreamApplicationsAsync(cancellationToken: cancellationToken))
         {
             results.Add(MapApplication(app));
             if (results.Count >= cap)
@@ -449,11 +667,14 @@ public sealed class EntraGraphService
     }
 
     private async IAsyncEnumerable<Application> StreamApplicationsAsync(
-        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+        string? tagKeyPrefix = null,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         var response = await GraphRetryHelper.ExecuteWithRetryAsync(
             ct => _graph.Applications.GetAsync(req =>
             {
+                if (!string.IsNullOrWhiteSpace(tagKeyPrefix))
+                    req.QueryParameters.Filter = $"tags/any(t: startswith(t, '{EscapeOData(tagKeyPrefix)}'))";
                 req.QueryParameters.Select = ["id", "appId", "displayName", "tags", "createdDateTime"];
                 req.QueryParameters.Top = _pageSize;
             }, ct),
@@ -544,6 +765,16 @@ public sealed class EntraGraphService
         return map;
     }
 
+    private Task<Application?> GetApplicationByObjectIdAsync(
+        string applicationObjectId,
+        CancellationToken cancellationToken) =>
+        GraphRetryHelper.ExecuteWithRetryAsync(
+            ct => _graph.Applications[applicationObjectId].GetAsync(req =>
+            {
+                req.QueryParameters.Select = ["id", "appId", "displayName", "passwordCredentials", "tags"];
+            }, ct),
+            cancellationToken);
+
     private async Task<Application?> GetApplicationByAppIdAsync(
         string? appId,
         CancellationToken cancellationToken)
@@ -560,7 +791,11 @@ public sealed class EntraGraphService
             }, ct),
             cancellationToken);
 
-        return response?.Value?.FirstOrDefault();
+        var app = response?.Value?.FirstOrDefault();
+        if (app?.Id is not null)
+            return await GetApplicationByObjectIdAsync(app.Id, cancellationToken);
+
+        return app;
     }
 
     private static List<CredentialSummaryDto> CollectPasswordCredentials(

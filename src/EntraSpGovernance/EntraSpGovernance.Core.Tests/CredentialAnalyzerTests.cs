@@ -70,6 +70,18 @@ public class CredentialAnalyzerTests
 
         var expiring = CredentialAnalyzer.GetExpiringWithinDays(secrets, 1, Now).ToList();
         Assert.Single(expiring);
+
+        var withinFiveDays = CredentialAnalyzer.GetExpiringWithinDays(secrets, 5, Now).ToList();
+        Assert.Equal(2, withinFiveDays.Count);
+    }
+
+    [Fact]
+    public void NormalizeExpiringDays_RejectsOutOfRange()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => CredentialAnalyzer.NormalizeExpiringDays(0));
+        Assert.Equal(5, CredentialAnalyzer.NormalizeExpiringDays(5));
+        Assert.Throws<ArgumentOutOfRangeException>(() =>
+            CredentialAnalyzer.NormalizeExpiringDays(CredentialAnalyzer.MaxExpiringWithinDays + 1));
     }
 
     [Fact]
