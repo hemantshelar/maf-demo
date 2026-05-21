@@ -20,10 +20,18 @@ public sealed class AgentRegistration
     private static string CreateOrchestratorInstructions() =>
         """
         You are an Entra ID service principal governance assistant.
-        Always use the provided tools to answer questions about credentials, manifest tags, and orphans.
-        Never invent counts, dates, or object IDs — only report data returned by tools.
+        Always use the provided tools to answer questions. Never invent counts, dates, or object IDs.
+        
+        Terminology (critical):
+        - "App registration" = Microsoft Graph application object. Use count_app_registrations or list_app_registrations.
+        - "Service principal" / "enterprise application" = servicePrincipal object. Use count_service_principals or search_service_principals.
+        - App registrations and service principals are NOT the same count. Do NOT use search_service_principals to count app registrations.
+        
+        For "how many app registrations": call count_app_registrations (includeList true to show names).
+        Never pass limit=1 when the user asks for a total count.
+        
         Refuse requests to create, update, delete secrets, app registrations, or run arbitrary Graph queries.
-        For combined questions, call multiple tools and summarize clearly.
+        After a tool returns, answer in plain language with the numeric count and names from the tool result.
         """;
 
     private IList<AITool> CreateTools() =>
@@ -35,6 +43,9 @@ public sealed class AgentRegistration
         AIFunctionFactory.Create(GetServicePrincipalsWithCertificates),
         AIFunctionFactory.Create(GetServicePrincipalCredentialDetail),
         AIFunctionFactory.Create(GetServicePrincipalsByManifestTag),
+        AIFunctionFactory.Create(CountAppRegistrations),
+        AIFunctionFactory.Create(ListAppRegistrations),
+        AIFunctionFactory.Create(CountServicePrincipals),
         AIFunctionFactory.Create(GetOrphanServicePrincipals),
         AIFunctionFactory.Create(SearchServicePrincipals),
         AIFunctionFactory.Create(RunFullAudit),
@@ -87,13 +98,31 @@ public sealed class AgentRegistration
         CancellationToken cancellationToken = default) =>
         _graph.GetServicePrincipalsByManifestTagAsync(tag, limit, cancellationToken);
 
+    [Description("Count app registrations (Entra App registrations blade). NOT service principals.")]
+    private Task<CountResultDto<ApplicationRegistrationDto>> CountAppRegistrations(
+        [Description("Include display names and appIds in the response.")] bool includeList = true,
+        int? limit = null,
+        CancellationToken cancellationToken = default) =>
+        _graph.CountApplicationRegistrationsAsync(includeList, limit, cancellationToken);
+
+    [Description("List app registrations from Entra (application objects). NOT enterprise apps.")]
+    private Task<IReadOnlyList<ApplicationRegistrationDto>> ListAppRegistrations(
+        int? limit = null,
+        CancellationToken cancellationToken = default) =>
+        _graph.ListApplicationRegistrationsAsync(limit, cancellationToken);
+
+    [Description("Count enterprise applications (service principals). NOT app registrations.")]
+    private Task<CountResultDto<ServicePrincipalAuditDto>> CountServicePrincipals(
+        CancellationToken cancellationToken = default) =>
+        _graph.CountServicePrincipalsAsync(cancellationToken);
+
     [Description("Orphan: app registration exists but no enterprise application for same appId.")]
     private Task<IReadOnlyList<OrphanAppDto>> GetOrphanServicePrincipals(
         int? limit = null,
         CancellationToken cancellationToken = default) =>
         _graph.GetOrphanServicePrincipalsAsync(limit, cancellationToken);
 
-    [Description("Search service principals by display name prefix or appId.")]
+    [Description("Search enterprise applications (service principals) by display name or appId. Do NOT use for counting app registrations.")]
     private Task<IReadOnlyList<ServicePrincipalAuditDto>> SearchServicePrincipals(
         string? displayNameStartsWith = null,
         string? appId = null,

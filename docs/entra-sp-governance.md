@@ -11,20 +11,40 @@ Audit Microsoft Entra ID service principals using deterministic Microsoft Graph 
 3. A client secret on the app registration.
 4. For Chat: Azure OpenAI resource + deployment.
 
-## Configuration (Graph)
+## Configuration (Graph + Chat)
 
-Load order for **APP_REG_MAF_DEMO** credentials (first match wins):
+### Visual Studio User Secrets (recommended)
 
-1. `secrets.json` (repo root — copy from `secrets.json.example`)
-2. `localsettings.json` (if `secrets.json` is missing)
-3. Environment variables: `APP_REG_MAF_DEMO__TenantId`, `ClientId`, `ClientSecret`
+1. In Solution Explorer, right-click **EntraSpGovernance.Chat** or **EntraSpGovernance.Cli** → **Manage User Secrets**.
+2. Paste the structure from [`src/EntraSpGovernance/user-secrets.template.json`](../src/EntraSpGovernance/user-secrets.template.json) and fill in your values.
+3. Both projects share the same User Secrets store (`UserSecretsId` in `Directory.Build.props`).
+
+On Windows the file is stored at:
+
+`%APPDATA%\Microsoft\UserSecrets\e95ff8a9-0762-4757-b605-87378693f08f\secrets.json`
+
+The app prints this path at startup as `User Secrets file: ...`.
+
+**Do not** commit User Secrets to git. The repo-root `secrets.json` is no longer read by the application.
+
+### Fallback load order
+
+1. **User Secrets** (from the running host project)
+2. `localsettings.json` (repo root, optional)
+3. Environment variables (`APP_REG_MAF_DEMO__TenantId`, etc.)
 
 ```json
 {
   "APP_REG_MAF_DEMO": {
     "TenantId": "...",
-    "ClientId": "...",
-    "ClientSecret": "..."
+    "ClientId": "fb3aebe7-c914-4c79-8da9-7ab77d84584c",
+    "ClientSecret": "<secret Value from Entra portal>"
+  },
+  "Chat": {
+    "Provider": "DockerModelRunner",
+    "Endpoint": "http://localhost:12434/engines/v1",
+    "Model": "docker.io/ai/qwen3-coder:latest",
+    "ApiKey": "not-needed"
   }
 }
 ```
@@ -59,15 +79,41 @@ Reports are written to `./reports/` as JSON (and optional CSV for full audit).
 
 ## Chat
 
-Set Azure OpenAI in environment or `src/EntraSpGovernance/EntraSpGovernance.Chat/appsettings.json`:
+### Docker Model Runner (local — default)
+
+1. In **Docker Desktop → Settings → AI**, enable **Model Runner** and **host-side TCP support** (port `12434`).
+2. Ensure your model is listed under **Models** (e.g. `docker.io/ai/qwen3-coder:latest`).
+3. Configure in `appsettings.json`, `secrets.json`, or environment variables:
+
+```json
+{
+  "Chat": {
+    "Provider": "DockerModelRunner",
+    "Endpoint": "http://localhost:12434/engines/v1",
+    "Model": "docker.io/ai/qwen3-coder:latest",
+    "ApiKey": "not-needed"
+  }
+}
+```
+
+Models from Docker Desktop (use the **Name** column exactly):
+
+| Model | Notes |
+|-------|--------|
+| `docker.io/ai/qwen3-coder:latest` | Default; best for tool-heavy chat |
+| `ai/deepseek-r1-distill-llama:latest` | Smaller alternative |
+| `ai/gemma3-qat:4B-Q4_K_M` | 4B, faster |
+| `ai/qwen3:0.5B Q4_K_M` | Smallest; may struggle with many tools |
 
 ```powershell
-$env:AZURE_OPENAI_ENDPOINT = "https://..."
-$env:AZURE_OPENAI_DEPLOYMENT = "gpt-4o-mini"
-$env:AZURE_OPENAI_API_KEY = "..."
-
 dotnet run --project src/EntraSpGovernance/EntraSpGovernance.Chat
 ```
+
+Verify the API: `curl http://localhost:12434/engines/v1/models`
+
+### Azure OpenAI (optional)
+
+Set `Chat:Provider` to `AzureOpenAI` and provide endpoint, model deployment name, and API key (in `secrets.json` or env `AZURE_OPENAI_*`).
 
 ### Example prompts
 
@@ -76,6 +122,7 @@ dotnet run --project src/EntraSpGovernance/EntraSpGovernance.Chat
 | List the first 5 SPs whose password expires tomorrow | `get_secrets_expiring_within_days(days=1, limit=5)` |
 | Count of SPs whose all secrets are expired | `count_service_principals_all_secrets_expired` |
 | Show enterprise apps for apps tagged Production | `get_service_principals_by_manifest_tag` |
+| How many app registrations are there? | `count_app_registrations` |
 | List orphan service principals | `get_orphan_service_principals` |
 | Run a full governance audit and summarize | `run_full_audit` then `export_audit_summary` |
 

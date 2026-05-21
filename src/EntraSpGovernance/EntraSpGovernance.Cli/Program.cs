@@ -1,4 +1,6 @@
 ﻿using System.CommandLine;
+using System.Reflection;
+using Azure.Identity;
 using EntraSpGovernance.Core.Audits;
 using EntraSpGovernance.Core.Configuration;
 using EntraSpGovernance.Core.Graph;
@@ -57,9 +59,10 @@ auditCommand.SetAction(async parseResult =>
 
     try
     {
-        var config = new GraphConfigurationProvider();
+        var hostAssembly = Assembly.GetExecutingAssembly();
+        var config = new GraphConfigurationProvider(hostAssembly);
         Console.WriteLine($"Using Graph config from: {config.ConfigSource}");
-        var graph = config.CreateGraphServiceClient();
+        var graph = await config.CreateGraphServiceClientAsync(validateToken: true);
         var service = new EntraGraphService(graph, config.GraphPageSize);
 
         var findings = 0;
@@ -133,6 +136,15 @@ auditCommand.SetAction(async parseResult =>
                 findings = allExpired.Count;
                 break;
 
+            case "app-registrations":
+                var appRegs = await service.CountApplicationRegistrationsAsync(includeList: true);
+                writtenPath = await AuditReportExporter.WriteJsonReportAsync(appRegs, output!, "app-registrations");
+                Console.WriteLine($"App registrations: {appRegs.Count}");
+                foreach (var app in appRegs.Items)
+                    Console.WriteLine($"  - {app.DisplayName} ({app.AppId})");
+                findings = appRegs.Count;
+                break;
+
             default:
                 Console.Error.WriteLine($"Unknown check: {check}");
                 Environment.ExitCode = 2;
@@ -144,6 +156,11 @@ auditCommand.SetAction(async parseResult =>
 
         if (failOnFindings && findings > 0)
             Environment.ExitCode = 1;
+    }
+    catch (Exception ex) when (ex is AuthenticationFailedException or InvalidOperationException)
+    {
+        Console.Error.WriteLine(GraphAuthValidator.BuildHelpMessage(ex));
+        Environment.ExitCode = 1;
     }
     catch (Exception ex)
     {

@@ -278,6 +278,60 @@ public sealed class EntraGraphService
         return results;
     }
 
+    public async Task<CountResultDto<ApplicationRegistrationDto>> CountApplicationRegistrationsAsync(
+        bool includeList = true,
+        int? limit = null,
+        CancellationToken cancellationToken = default)
+    {
+        var listCap = CredentialAnalyzer.NormalizeLimit(limit, defaultLimit: 500);
+        var count = 0;
+        var items = new List<ApplicationRegistrationDto>();
+
+        await foreach (var app in StreamApplicationsAsync(cancellationToken))
+        {
+            count++;
+            if (includeList && items.Count < listCap)
+                items.Add(MapApplication(app));
+        }
+
+        return new CountResultDto<ApplicationRegistrationDto>
+        {
+            Count = count,
+            Items = includeList ? items : []
+        };
+    }
+
+    public async Task<IReadOnlyList<ApplicationRegistrationDto>> ListApplicationRegistrationsAsync(
+        int? limit = null,
+        CancellationToken cancellationToken = default)
+    {
+        var cap = CredentialAnalyzer.NormalizeLimit(limit, defaultLimit: 500);
+        var results = new List<ApplicationRegistrationDto>();
+
+        await foreach (var app in StreamApplicationsAsync(cancellationToken))
+        {
+            results.Add(MapApplication(app));
+            if (results.Count >= cap)
+                break;
+        }
+
+        return results;
+    }
+
+    public async Task<CountResultDto<ServicePrincipalAuditDto>> CountServicePrincipalsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var count = 0;
+        await foreach (var _ in StreamServicePrincipalsAsync(cancellationToken))
+            count++;
+
+        return new CountResultDto<ServicePrincipalAuditDto>
+        {
+            Count = count,
+            Items = []
+        };
+    }
+
     public async Task<IReadOnlyList<OrphanAppDto>> GetOrphanServicePrincipalsAsync(
         int? limit = null,
         CancellationToken cancellationToken = default)
@@ -393,6 +447,52 @@ public sealed class EntraGraphService
             ManifestTagMatches = tagMatches
         };
     }
+
+    private async IAsyncEnumerable<Application> StreamApplicationsAsync(
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var response = await GraphRetryHelper.ExecuteWithRetryAsync(
+            ct => _graph.Applications.GetAsync(req =>
+            {
+                req.QueryParameters.Select = ["id", "appId", "displayName", "tags", "createdDateTime"];
+                req.QueryParameters.Top = _pageSize;
+            }, ct),
+            cancellationToken);
+
+        if (response?.Value is null)
+            yield break;
+
+        var queue = new Queue<Application>(response.Value);
+        string? nextLink = response.OdataNextLink;
+
+        while (queue.Count > 0 || nextLink is not null)
+        {
+            if (queue.Count == 0 && nextLink is not null)
+            {
+                var next = await GraphRetryHelper.ExecuteWithRetryAsync(
+                    ct => _graph.Applications.WithUrl(nextLink).GetAsync(cancellationToken: ct),
+                    cancellationToken);
+                foreach (var app in next?.Value ?? [])
+                    queue.Enqueue(app);
+                nextLink = next?.OdataNextLink;
+            }
+
+            if (queue.Count == 0)
+                yield break;
+
+            yield return queue.Dequeue();
+        }
+    }
+
+    private static ApplicationRegistrationDto MapApplication(Application app) =>
+        new()
+        {
+            ApplicationId = app.Id ?? string.Empty,
+            AppId = app.AppId ?? string.Empty,
+            DisplayName = app.DisplayName ?? string.Empty,
+            Tags = app.Tags ?? [],
+            CreatedDateTime = app.CreatedDateTime
+        };
 
     private async IAsyncEnumerable<ServicePrincipal> StreamServicePrincipalsAsync(
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)

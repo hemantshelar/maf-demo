@@ -4,7 +4,7 @@
 
 ## Quick start
 
-1. Copy `secrets.json.example` to `secrets.json` and fill in **APP_REG_MAF_DEMO** credentials.
+1. Right-click **EntraSpGovernance.Chat** (or **Cli**) → **Manage User Secrets** — paste from `src/EntraSpGovernance/user-secrets.template.json` and set **APP_REG_MAF_DEMO** credentials.
 2. Grant `Application.Read.All` and `Directory.Read.All` (admin consent).
 3. Build and run:
 
@@ -12,5 +12,7 @@
 dotnet build EntraSpGovernance.slnx
 dotnet run --project src/EntraSpGovernance/EntraSpGovernance.Cli -- audit --check expired-secrets
 ```
+
+Chat defaults to **Docker Model Runner** at `http://localhost:12434/engines/v1` (model `docker.io/ai/qwen3-coder:latest`). Enable TCP in Docker Desktop → Settings → AI.
 
 See [docs/entra-sp-governance.md](docs/entra-sp-governance.md) for full documentation.

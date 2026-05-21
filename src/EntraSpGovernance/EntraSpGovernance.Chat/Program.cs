@@ -1,8 +1,7 @@
-﻿using Azure;
-using Azure.AI.OpenAI;
+﻿using System.Reflection;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
-using Microsoft.Extensions.Configuration;
+using Microsoft.Graph;
 using EntraSpGovernance.Core.Agents;
 using EntraSpGovernance.Core.Configuration;
 using EntraSpGovernance.Core.Graph;
@@ -10,14 +9,36 @@ using EntraSpGovernance.Core.Graph;
 Console.WriteLine("Entra SP Governance Chat (type 'exit' to quit)");
 Console.WriteLine();
 
-var graphConfig = new GraphConfigurationProvider();
+var hostAssembly = Assembly.GetExecutingAssembly();
+var graphConfig = new GraphConfigurationProvider(hostAssembly);
 Console.WriteLine($"Graph config: {graphConfig.ConfigSource}");
+Console.WriteLine($"User Secrets file: {AppConfigurationBuilder.GetUserSecretsFilePath()}");
 
-var graphClient = graphConfig.CreateGraphServiceClient();
+GraphServiceClient graphClient;
+try
+{
+    graphClient = await graphConfig.CreateGraphServiceClientAsync(validateToken: true);
+    Console.WriteLine("Graph authentication: OK");
+}
+catch (Exception ex)
+{
+    Console.Error.WriteLine(GraphAuthValidator.BuildHelpMessage(ex));
+    return 1;
+}
+
 var graphService = new EntraGraphService(graphClient, graphConfig.GraphPageSize);
 var agentRegistration = new AgentRegistration(graphService);
 
-var chatClient = CreateChatClient();
+var (chatConfiguration, chatConfigSource) = AppConfigurationBuilder.BuildWithAppSettings(hostAssembly);
+var chatOptions = ChatClientFactory.GetChatOptions(chatConfiguration);
+Console.WriteLine($"Chat config: {chatConfigSource}");
+Console.WriteLine($"Chat provider: {chatOptions.Provider}, model: {chatOptions.Model}");
+Console.WriteLine($"Chat endpoint: {chatOptions.Endpoint}");
+Console.WriteLine();
+
+var innerChatClient = ChatClientFactory.Create(chatConfiguration);
+// Ensure tool calls are executed (required for local Docker models).
+var chatClient = new FunctionInvokingChatClient(innerChatClient, loggerFactory: null);
 var agent = agentRegistration.CreateOrchestratorAgent(chatClient);
 
 var history = new List<ChatMessage>
@@ -49,24 +70,13 @@ while (true)
     }
     catch (Exception ex)
     {
-        Console.Error.WriteLine($"Error: {ex.Message}");
+        var msg = ex.Message.Contains("Graph", StringComparison.OrdinalIgnoreCase) ||
+                  ex.Message.Contains("AADSTS", StringComparison.OrdinalIgnoreCase) ||
+                  ex.InnerException?.Message.Contains("AADSTS", StringComparison.OrdinalIgnoreCase) == true
+            ? GraphAuthValidator.BuildHelpMessage(ex)
+            : ex.Message;
+        Console.Error.WriteLine($"Error: {msg}");
     }
 }
 
-static IChatClient CreateChatClient()
-{
-    var configuration = new ConfigurationBuilder()
-        .AddJsonFile("appsettings.json", optional: true)
-        .AddEnvironmentVariables()
-        .Build();
-
-    var endpoint = configuration["AZURE_OPENAI_ENDPOINT"]
-        ?? throw new InvalidOperationException("AZURE_OPENAI_ENDPOINT is required for chat.");
-    var deployment = configuration["AZURE_OPENAI_DEPLOYMENT"]
-        ?? throw new InvalidOperationException("AZURE_OPENAI_DEPLOYMENT is required for chat.");
-    var apiKey = configuration["AZURE_OPENAI_API_KEY"]
-        ?? throw new InvalidOperationException("AZURE_OPENAI_API_KEY is required for chat.");
-
-    var azureClient = new AzureOpenAIClient(new Uri(endpoint), new AzureKeyCredential(apiKey));
-    return azureClient.GetChatClient(deployment).AsIChatClient();
-}
+return 0;
