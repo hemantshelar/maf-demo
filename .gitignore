@@ -12,6 +12,7 @@
 *.env
 secrets.json
 localsettings.json
+src/EntraSpGovernance/EntraSpGovernance.Chat/appsettings.json
 reports/
 
 # User-specific files (MonoDevelop/Xamarin Studio)
