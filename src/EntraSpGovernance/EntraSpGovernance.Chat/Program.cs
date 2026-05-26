@@ -4,7 +4,6 @@ using Microsoft.Extensions.AI;
 using Microsoft.Graph;
 using Microsoft.Kiota.Abstractions;
 using EntraSpGovernance.Core.Agents;
-using EntraSpGovernance.Core.Chat;
 using EntraSpGovernance.Core.Configuration;
 using EntraSpGovernance.Core.Graph;
 
@@ -62,16 +61,6 @@ while (true)
 
     try
     {
-        var (handled, direct) = await ChatQueryRouter.TryHandleAsync(input, graphService);
-        if (handled && direct is not null)
-        {
-            Console.WriteLine();
-            Console.WriteLine(direct);
-            Console.WriteLine();
-            history.Add(new ChatMessage(ChatRole.Assistant, direct));
-            continue;
-        }
-
         var response = await agent.RunAsync(history);
         var text = response.Text ?? response.ToString();
         Console.WriteLine();
