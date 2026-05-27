@@ -7,19 +7,26 @@ using EntraSpGovernance.Core.Reporting;
 
 namespace EntraSpGovernance.Core.Agents;
 
-public sealed class AgentRegistration
+/// <summary>
+/// Read-only app registration and service principal governance agent (App Inspector).
+/// All tools delegate to <see cref="EntraGraphService"/>.
+/// </summary>
+public sealed class EntraAppInspectorAgent
 {
     private readonly EntraGraphService _graph;
     private AuditReportDto? _lastReport;
 
-    public AgentRegistration(EntraGraphService graph) => _graph = graph;
+    public EntraAppInspectorAgent(EntraGraphService graph) => _graph = graph;
 
-    public ChatClientAgent CreateOrchestratorAgent(IChatClient chatClient) =>
-        new(chatClient, CreateOrchestratorInstructions(), tools: CreateTools(), name: "OrchestratorAgent");
+    /// <summary>System prompt used by <see cref="CreateAgent"/>; exposed for chat history seeding.</summary>
+    public static string SystemInstructions => CreateInstructions();
 
-    private static string CreateOrchestratorInstructions() =>
+    public AIAgent CreateAgent(IChatClient chatClient) =>
+        new ChatClientAgent(chatClient, CreateInstructions(), tools: CreateTools(), name: "entra-app-inspector");
+
+    private static string CreateInstructions() =>
         """
-        You are an Entra ID service principal governance assistant.
+        You are the App Inspector, an Entra ID service principal governance assistant.
         Always use the provided tools for factual answers. Never invent counts, dates, names, tags, owners, or object IDs.
 
         Safety and scope:
@@ -34,12 +41,24 @@ public sealed class AgentRegistration
         - App registrations and service principals are different object types and can have different counts. Never use service-principal search/count tools to answer app-registration count/list questions.
 
         Tool selection guide:
+        - Check if an app registration exists by exact display name: find_app_registration_by_display_name.
         - Count app registrations: count_app_registrations. Never pass limit=1 when the user asks for a total count.
         - List app registrations: list_app_registrations.
         - Count enterprise applications/service principals: count_service_principals.
         - Search enterprise applications/service principals by name or appId: search_service_principals.
-        - App registration secret/password/client credential expiry: get_app_registrations_with_secrets_expiring_within_days. Use this for prompts like "app registration password expires in next 365 days" or "registered apps with expiring secrets".
-        - Service principal/enterprise app secret expiry: get_secrets_expiring_within_days. Do not use this when the user asks about app registrations.
+        - App registration (AR) secret count questions ("how many have no secrets", "exactly 2 secrets", "more than 1"): use summarize_app_registration_secret_counts first. It scans all app registrations once and returns accurate counts.
+        - For filtered lists (expired, expiring within N days, one named app): use query_app_registration_credentials.
+        - Never use get_zero_active_secrets for AR questions (enterprise app / service principal only).
+        - query_app_registration_credentials mapping (omit unused parameters — do not pass 0 unless you mean zero):
+          - Exactly N secrets: totalSecretsEquals=N (best). Or minTotalSecrets=N and maxTotalSecrets=N.
+          - No secrets: maxTotalSecrets=0 (only this parameter).
+          - Two or more / more than 1: minTotalSecrets=2
+          - More than 2: minTotalSecrets=3
+          - No active secrets: maxActiveSecrets=0
+          - Has expired secret: minExpiredSecrets=1
+          - Expiring in N days: expiringWithinDays=N
+        - Service principal/enterprise app with expired secrets: get_expired_secrets.
+        - Service principal/enterprise app secret expiring within N days: get_secrets_expiring_within_days.
         - Named app owner/tags, e.g. "who owns APP_REG_MAF_DEMO": get_app_registration_manifest_attributes with displayName or appId.
         - Find apps by owner/environment/BU value: get_app_registrations_by_manifest_attribute with attributeKey, value, and matchMode.
         - Full literal manifest tag match, e.g. exactly "Environment: DEV": get_service_principals_by_manifest_tag.
@@ -61,7 +80,8 @@ public sealed class AgentRegistration
     [
         AIFunctionFactory.Create(GetExpiredSecrets),
         AIFunctionFactory.Create(GetSecretsExpiringWithinDays),
-        AIFunctionFactory.Create(GetAppRegistrationsWithSecretsExpiringWithinDays),
+        AIFunctionFactory.Create(SummarizeAppRegistrationSecretCounts),
+        AIFunctionFactory.Create(QueryAppRegistrationCredentials),
         AIFunctionFactory.Create(CountServicePrincipalsAllSecretsExpired),
         AIFunctionFactory.Create(GetZeroActiveSecrets),
         AIFunctionFactory.Create(GetServicePrincipalsWithCertificates),
@@ -69,6 +89,7 @@ public sealed class AgentRegistration
         AIFunctionFactory.Create(GetServicePrincipalsByManifestTag),
         AIFunctionFactory.Create(GetAppRegistrationsByManifestAttribute),
         AIFunctionFactory.Create(GetAppRegistrationManifestAttributes),
+        AIFunctionFactory.Create(FindAppRegistrationByDisplayName),
         AIFunctionFactory.Create(ListManifestAttributeKeys),
         AIFunctionFactory.Create(ListManifestAttributeValues),
         AIFunctionFactory.Create(GetAppRegistrationsWithoutManifestTags),
@@ -94,13 +115,43 @@ public sealed class AgentRegistration
         CancellationToken cancellationToken = default) =>
         _graph.GetSecretsExpiringWithinDaysAsync(days, limit, cancellationToken);
 
-    [Description("App registrations (Graph application objects) whose client secret/password credential expires within N days. Required for prompts about app registration passwords/secrets expiring in 5, 365, 1000, etc. days. Includes orphan app registrations with no enterprise app.")]
-    private Task<CountResultDto<ApplicationRegistrationCredentialAuditDto>> GetAppRegistrationsWithSecretsExpiringWithinDays(
-        [Description("Days ahead as a number string, e.g. \"5\", \"365\", or \"1000\". Max 3650.")] string days = "5",
-        [Description("Maximum app registration items to include in the response. Count still represents all matches. Default 100, max 500.")] int? limit = null,
+    [Description("Scan all app registrations and return how many have 0, 1, 2, or 3+ client secrets. Use for 'how many app registrations have no secrets', 'exactly 2 secrets', 'more than 1 secrets', etc. Answer from this summary; do not guess.")]
+    private Task<AppRegistrationSecretCountSummaryDto> SummarizeAppRegistrationSecretCounts(
         CancellationToken cancellationToken = default) =>
-        _graph.GetAppRegistrationsWithSecretsExpiringWithinDaysAsync(
-            CredentialAnalyzer.ParseExpiringDays(days),
+        _graph.SummarizeAppRegistrationSecretCountsAsync(cancellationToken);
+
+    [Description("""
+        Filter app registrations (AR) by secret counts or expiry. For count-only questions prefer summarize_app_registration_secret_counts.
+        Omit optional parameters when not filtering. Do not pass maxTotalSecrets=0 unless you mean zero secrets.
+        Exactly 2 secrets: totalSecretsEquals=2. Two or more: minTotalSecrets=2. More than 2: minTotalSecrets=3.
+        """)]
+    private Task<CountResultDto<ApplicationRegistrationSecretCountDto>> QueryAppRegistrationCredentials(
+        [Description("Optional exact app registration display name filter.")] string? displayName = null,
+        [Description("Exact number of password credentials. Use for 'exactly 2 secrets'. Omit min/max total when set.")] int? totalSecretsEquals = null,
+        [Description("Minimum total password credentials (inclusive). E.g. 2 for two or more; 3 for more than 2.")] int? minTotalSecrets = null,
+        [Description("Maximum total password credentials (inclusive). Use 0 only for 'no secrets'. Omit otherwise.")] int? maxTotalSecrets = null,
+        [Description("Minimum active (non-expired) secrets (inclusive).")] int? minActiveSecrets = null,
+        [Description("Maximum active secrets (inclusive). E.g. 0 for 'no active secrets'.")] int? maxActiveSecrets = null,
+        [Description("Minimum expired secrets (inclusive). E.g. 1 for 'has expired secret'.")] int? minExpiredSecrets = null,
+        [Description("Maximum expired secrets (inclusive).")] int? maxExpiredSecrets = null,
+        [Description("App must have at least one active secret expiring within this many days. E.g. 100 for 'expiring in next 100 days'. Omit for expired; use minExpiredSecrets=1 instead.")] int? expiringWithinDays = null,
+        [Description("Include per-credential metadata in each item. Default true.")] bool includeCredentialDetails = true,
+        [Description("Maximum matching app registrations in Items. Count is always total matches. Default 100, max 500.")] int? limit = null,
+        CancellationToken cancellationToken = default) =>
+        _graph.QueryAppRegistrationCredentialsAsync(
+            new AppRegistrationSecretQuery
+            {
+                DisplayName = displayName,
+                TotalSecretsEquals = totalSecretsEquals,
+                MinTotalSecrets = minTotalSecrets,
+                MaxTotalSecrets = maxTotalSecrets,
+                MinActiveSecrets = minActiveSecrets,
+                MaxActiveSecrets = maxActiveSecrets,
+                MinExpiredSecrets = minExpiredSecrets,
+                MaxExpiredSecrets = maxExpiredSecrets,
+                ExpiringWithinDays = expiringWithinDays,
+                IncludeCredentialDetails = includeCredentialDetails
+            },
             limit,
             cancellationToken);
 
@@ -111,7 +162,7 @@ public sealed class AgentRegistration
         CancellationToken cancellationToken = default) =>
         _graph.CountAllSecretsExpiredAsync(includeList, limit, cancellationToken);
 
-    [Description("Service principals / enterprise applications with no active client secrets. Do not use to find app registrations with empty tags or app registration secret expiry.")]
+    [Description("Enterprise applications / service principals with no active client secrets. Returns servicePrincipal objects only. Never use for app registration or AR questions — use query_app_registration_credentials instead.")]
     private Task<IReadOnlyList<ServicePrincipalAuditDto>> GetZeroActiveSecrets(
         [Description("Maximum service principal findings to return. Default 100, max 500.")] int? limit = null,
         CancellationToken cancellationToken = default) =>
@@ -157,6 +208,12 @@ public sealed class AgentRegistration
         [Description("Application/client ID GUID. Use this when the user gives an appId/clientId.")] string? appId = null,
         CancellationToken cancellationToken = default) =>
         _graph.GetAppRegistrationManifestAttributesAsync(displayName, appId, cancellationToken);
+
+    [Description("Check whether an app registration exists by exact display name. Returns app registration ids and tags, or null if not found. Prefer this over manifest attributes when the user only asks if an app exists.")]
+    private Task<ApplicationRegistrationDto?> FindAppRegistrationByDisplayName(
+        [Description("Exact app registration display name, e.g. TEST_APP or APP_REG_MAF_DEMO.")] string displayName,
+        CancellationToken cancellationToken = default) =>
+        _graph.FindAppRegistrationByDisplayNameAsync(displayName, cancellationToken);
 
     [Description("List distinct manifest attribute keys found in app registration tags, such as ApplicationOwner, ApplicationSupport, Environment, and BU. Discovery only; does not list apps without tags.")]
     private Task<IReadOnlyList<string>> ListManifestAttributeKeys(

@@ -25,22 +25,6 @@ public static class CredentialAnalyzer
         return days;
     }
 
-    public static int ParseExpiringDays(string? days, int defaultDays = 5)
-    {
-        if (string.IsNullOrWhiteSpace(days))
-            return NormalizeExpiringDays(defaultDays);
-
-        var trimmed = days.Trim();
-        if (int.TryParse(trimmed, out var parsed))
-            return NormalizeExpiringDays(parsed);
-
-        var digits = new string(trimmed.Where(char.IsDigit).ToArray());
-        if (digits.Length > 0 && int.TryParse(digits, out parsed))
-            return NormalizeExpiringDays(parsed);
-
-        return NormalizeExpiringDays(defaultDays);
-    }
-
     public static IEnumerable<CredentialSummaryDto> FromPasswordCredentials(
         IEnumerable<PasswordCredential>? credentials,
         string source,
@@ -58,19 +42,13 @@ public static class CredentialAnalyzer
     public static IEnumerable<CredentialSummaryDto> FromKeyCredentials(
         IEnumerable<KeyCredential>? credentials,
         string source,
-        DateTimeOffset utcNow,
-        bool includeExpiredCerts = true)
+        DateTimeOffset utcNow)
     {
         if (credentials is null)
             yield break;
 
         foreach (var cred in credentials)
-        {
-            var mapped = MapKey(cred, source, utcNow);
-            if (!includeExpiredCerts && mapped.IsExpired)
-                continue;
-            yield return mapped;
-        }
+            yield return MapKey(cred, source, utcNow);
     }
 
     public static bool IsActiveSecret(CredentialSummaryDto cred) =>

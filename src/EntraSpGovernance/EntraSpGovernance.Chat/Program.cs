@@ -27,7 +27,7 @@ catch (Exception ex)
 }
 
 var graphService = new EntraGraphService(graphClient, graphConfig.GraphPageSize);
-var agentRegistration = new AgentRegistration(graphService);
+var appInspector = new EntraAppInspectorAgent(graphService);
 
 var (chatConfiguration, chatConfigSource) = AppConfigurationBuilder.BuildWithAppSettings(hostAssembly);
 var chatOptions = ChatClientFactory.GetChatOptions(chatConfiguration);
@@ -39,11 +39,12 @@ Console.WriteLine();
 var innerChatClient = ChatClientFactory.Create(chatConfiguration);
 // Ensure tool calls are executed (required for local Docker models).
 var chatClient = new FunctionInvokingChatClient(innerChatClient, loggerFactory: null);
-var agent = agentRegistration.CreateOrchestratorAgent(chatClient);
+AIAgent agent = appInspector.CreateAgent(chatClient);
+Console.WriteLine($"Agent: {agent.Name ?? "entra-app-inspector"}");
 
 var history = new List<ChatMessage>
 {
-    new(ChatRole.System, agent.Instructions ?? string.Empty)
+    new(ChatRole.System, EntraAppInspectorAgent.SystemInstructions)
 };
 
 while (true)

@@ -81,18 +81,16 @@ public sealed class EntraGraphService
         return results;
     }
 
-    public async Task<CountResultDto<ApplicationRegistrationCredentialAuditDto>>
-        GetAppRegistrationsWithSecretsExpiringWithinDaysAsync(
-        int days,
+    public async Task<CountResultDto<ApplicationRegistrationSecretCountDto>> QueryAppRegistrationCredentialsAsync(
+        AppRegistrationSecretQuery query,
         int? limit = null,
         CancellationToken cancellationToken = default)
     {
-        days = CredentialAnalyzer.NormalizeExpiringDays(days);
-
+        query = AppRegistrationSecretQueryFactory.Normalize(query);
         var cap = CredentialAnalyzer.NormalizeLimit(limit);
         var utcNow = DateTimeOffset.UtcNow;
         var count = 0;
-        var items = new List<ApplicationRegistrationCredentialAuditDto>();
+        var items = new List<ApplicationRegistrationSecretCountDto>();
 
         await foreach (var app in StreamApplicationsAsync(cancellationToken: cancellationToken))
         {
@@ -100,30 +98,136 @@ public sealed class EntraGraphService
                 continue;
 
             var full = await GetApplicationByObjectIdAsync(app.Id, cancellationToken);
+            var application = full ?? app;
             var secrets = CredentialAnalyzer
-                .FromPasswordCredentials(full?.PasswordCredentials, "application", utcNow)
+                .FromPasswordCredentials(application.PasswordCredentials, "application", utcNow)
                 .ToList();
-            var expiring = CredentialAnalyzer.GetExpiringWithinDays(secrets, days, utcNow).ToList();
-            if (expiring.Count == 0)
+
+            if (!AppRegistrationSecretQueryMatcher.Matches(
+                    application.DisplayName ?? string.Empty,
+                    secrets,
+                    query,
+                    utcNow))
+            {
                 continue;
+            }
 
             count++;
             if (items.Count < cap)
             {
-                items.Add(new ApplicationRegistrationCredentialAuditDto
-                {
-                    ApplicationId = app.Id ?? string.Empty,
-                    AppId = app.AppId ?? string.Empty,
-                    DisplayName = app.DisplayName ?? string.Empty,
-                    ExpiringSecrets = expiring,
-                    DaysUntilExpiry = expiring.Min(e => e.DaysUntilExpiry)
-                });
+                items.Add(AppRegistrationSecretQueryMatcher.ToResult(application, secrets, query, utcNow));
             }
         }
 
-        return new CountResultDto<ApplicationRegistrationCredentialAuditDto>
+        return new CountResultDto<ApplicationRegistrationSecretCountDto>
         {
             Count = count,
+            Items = items
+        };
+    }
+
+    public async Task<AppRegistrationSecretCountSummaryDto> SummarizeAppRegistrationSecretCountsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var utcNow = DateTimeOffset.UtcNow;
+        var histogram = new Dictionary<int, int>();
+        var total = 0;
+
+        await foreach (var app in StreamApplicationsAsync(cancellationToken: cancellationToken))
+        {
+            if (string.IsNullOrEmpty(app.Id))
+                continue;
+
+            var full = await GetApplicationByObjectIdAsync(app.Id, cancellationToken);
+            var secretCount = CredentialAnalyzer
+                .FromPasswordCredentials(full?.PasswordCredentials, "application", utcNow)
+                .Count();
+
+            total++;
+            histogram[secretCount] = histogram.GetValueOrDefault(secretCount) + 1;
+        }
+
+        return new AppRegistrationSecretCountSummaryDto
+        {
+            TotalAppRegistrations = total,
+            WithNoSecrets = histogram.GetValueOrDefault(0),
+            WithExactlyOneSecret = histogram.GetValueOrDefault(1),
+            WithExactlyTwoSecrets = histogram.GetValueOrDefault(2),
+            WithThreeOrMoreSecrets = histogram.Where(kv => kv.Key >= 3).Sum(kv => kv.Value),
+            CountByTotalSecrets = histogram
+        };
+    }
+
+    public async Task<CountResultDto<ApplicationRegistrationCredentialAuditDto>> GetAppRegistrationsWithExpiredSecretsAsync(
+        int? limit = null,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await QueryAppRegistrationCredentialsAsync(
+            new AppRegistrationSecretQuery { MinExpiredSecrets = 1, IncludeCredentialDetails = true },
+            limit,
+            cancellationToken);
+        return MapToCredentialAuditResult(result, includeExpired: true, includeExpiring: false);
+    }
+
+    public async Task<CountResultDto<ApplicationRegistrationCredentialAuditDto>> GetAppRegistrationsWithSecretsExpiringWithinDaysAsync(
+        int days,
+        int? limit = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (days <= 0)
+            return await GetAppRegistrationsWithExpiredSecretsAsync(limit, cancellationToken);
+
+        var result = await QueryAppRegistrationCredentialsAsync(
+            new AppRegistrationSecretQuery
+            {
+                ExpiringWithinDays = CredentialAnalyzer.NormalizeExpiringDays(days),
+                IncludeCredentialDetails = true
+            },
+            limit,
+            cancellationToken);
+        return MapToCredentialAuditResult(result, includeExpired: false, includeExpiring: true);
+    }
+
+    public async Task<CountResultDto<ApplicationRegistrationDto>> GetAppRegistrationsWithNoSecretsAsync(
+        bool noActiveSecretsOnly = false,
+        int? limit = null,
+        CancellationToken cancellationToken = default)
+    {
+        var query = noActiveSecretsOnly
+            ? new AppRegistrationSecretQuery { MaxActiveSecrets = 0, IncludeCredentialDetails = false }
+            : new AppRegistrationSecretQuery { MaxTotalSecrets = 0, IncludeCredentialDetails = false };
+
+        var result = await QueryAppRegistrationCredentialsAsync(query, limit, cancellationToken);
+        return new CountResultDto<ApplicationRegistrationDto>
+        {
+            Count = result.Count,
+            Items = result.Items.Select(i => new ApplicationRegistrationDto
+            {
+                ApplicationId = i.ApplicationId,
+                AppId = i.AppId,
+                DisplayName = i.DisplayName
+            }).ToList()
+        };
+    }
+
+    private static CountResultDto<ApplicationRegistrationCredentialAuditDto> MapToCredentialAuditResult(
+        CountResultDto<ApplicationRegistrationSecretCountDto> source,
+        bool includeExpired,
+        bool includeExpiring)
+    {
+        var items = source.Items.Select(i => new ApplicationRegistrationCredentialAuditDto
+        {
+            ApplicationId = i.ApplicationId,
+            AppId = i.AppId,
+            DisplayName = i.DisplayName,
+            ExpiredSecrets = includeExpired ? i.ExpiredSecretsList.ToList() : [],
+            ExpiringSecrets = includeExpiring ? i.ExpiringSecretsList.ToList() : [],
+            DaysUntilExpiry = i.SoonestDaysUntilExpiry
+        }).ToList();
+
+        return new CountResultDto<ApplicationRegistrationCredentialAuditDto>
+        {
+            Count = source.Count,
             Items = items
         };
     }
@@ -197,7 +301,6 @@ public sealed class EntraGraphService
 
     public async Task<IReadOnlyList<ServicePrincipalAuditDto>> GetServicePrincipalsWithCertificatesAsync(
         int? limit = null,
-        bool includeExpiredCerts = true,
         CancellationToken cancellationToken = default)
     {
         var cap = CredentialAnalyzer.NormalizeLimit(limit);
@@ -207,7 +310,7 @@ public sealed class EntraGraphService
         await foreach (var sp in StreamServicePrincipalsAsync(cancellationToken))
         {
             var certs = CredentialAnalyzer
-                .FromKeyCredentials(sp.KeyCredentials, "servicePrincipal", utcNow, includeExpiredCerts)
+                .FromKeyCredentials(sp.KeyCredentials, "servicePrincipal", utcNow)
                 .ToList();
             if (certs.Count == 0)
                 continue;
@@ -424,6 +527,26 @@ public sealed class EntraGraphService
             DisplayName = app.DisplayName ?? string.Empty,
             RawTags = rawTags,
             Attributes = ManifestTagParser.ParseAttributes(rawTags)
+        };
+    }
+
+    public async Task<ApplicationRegistrationDto?> FindAppRegistrationByDisplayNameAsync(
+        string displayName,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(displayName))
+            throw new ArgumentException("displayName is required.", nameof(displayName));
+
+        var manifest = await GetAppRegistrationManifestAttributesAsync(displayName, appId: null, cancellationToken);
+        if (manifest is null)
+            return null;
+
+        return new ApplicationRegistrationDto
+        {
+            ApplicationId = manifest.ApplicationId,
+            AppId = manifest.AppId,
+            DisplayName = manifest.DisplayName,
+            Tags = manifest.RawTags
         };
     }
 
