@@ -3,6 +3,7 @@ using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using Microsoft.Graph;
 using Microsoft.Kiota.Abstractions;
+using EntraSpGovernance.Chat;
 using EntraSpGovernance.Core.Agents;
 using EntraSpGovernance.Core.Configuration;
 using EntraSpGovernance.Core.Graph;
@@ -37,8 +38,14 @@ Console.WriteLine($"Chat endpoint: {chatOptions.Endpoint}");
 Console.WriteLine();
 
 var innerChatClient = ChatClientFactory.Create(chatConfiguration);
-// Ensure tool calls are executed (required for local Docker models).
-var chatClient = new FunctionInvokingChatClient(innerChatClient, loggerFactory: null);
+var enableToolDebugLog = string.Equals(
+    Environment.GetEnvironmentVariable("CHAT_TOOL_LOG_DEBUG"),
+    "true",
+    StringComparison.OrdinalIgnoreCase);
+// Executes tool calls and prints "Invoking {tool name}" for each function the model requests.
+var chatClient = ChatClientToolInvocationLogging.CreateFunctionInvokingClient(
+    innerChatClient,
+    enableStructuredLogging: enableToolDebugLog);
 AIAgent agent = appInspector.CreateAgent(chatClient);
 Console.WriteLine($"Agent: {agent.Name ?? "entra-app-inspector"}");
 
