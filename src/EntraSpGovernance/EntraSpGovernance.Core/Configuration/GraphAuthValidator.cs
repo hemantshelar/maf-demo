@@ -48,7 +48,8 @@ public static class GraphAuthValidator
             {message.Trim()}
 
             Check APP_REG_MAF_DEMO in User Secrets: TenantId, ClientId, and ClientSecret.
-            Ensure Application.Read.All and Directory.Read.All have admin consent.
+            Read-only Chat/CLI: Application.Read.All and Directory.Read.All (admin consent).
+            Create app registration / enterprise app (Provisioner): Application.ReadWrite.All (admin consent).
             """;
     }
 }

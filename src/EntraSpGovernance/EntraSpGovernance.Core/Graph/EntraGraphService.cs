@@ -1,5 +1,6 @@
 using Microsoft.Graph;
 using Microsoft.Graph.Models;
+using Microsoft.Graph.Models.ODataErrors;
 using EntraSpGovernance.Core.Models;
 
 namespace EntraSpGovernance.Core.Graph;
@@ -8,6 +9,7 @@ public sealed class EntraGraphService
 {
     private readonly GraphServiceClient _graph;
     private readonly int _pageSize;
+    private readonly AppRegistrationCreateCoordinator _createCoordinator = new();
 
     public EntraGraphService(GraphServiceClient graph, int pageSize = 999)
     {
@@ -550,6 +552,139 @@ public sealed class EntraGraphService
         };
     }
 
+    public Task<AppProvisioningResultDto> CreateAppRegistrationAsync(
+        string displayName,
+        IReadOnlyList<string>? tags = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(displayName))
+            throw new ArgumentException("displayName is required.", nameof(displayName));
+
+        return _createCoordinator.ExecuteOnceAsync(
+            AppRegistrationCreateCoordinator.KeyForDisplayName(displayName),
+            ct => CreateAppRegistrationCoreAsync(displayName, tags, ct),
+            cancellationToken);
+    }
+
+    public Task<AppProvisioningResultDto> CreateServicePrincipalForAppAsync(
+        string appId,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(appId))
+            throw new ArgumentException("appId is required.", nameof(appId));
+
+        return _createCoordinator.ExecuteOnceAsync(
+            AppRegistrationCreateCoordinator.KeyForAppId(appId),
+            ct => CreateServicePrincipalCoreAsync(appId, ct),
+            cancellationToken);
+    }
+
+    private async Task<AppProvisioningResultDto> CreateAppRegistrationCoreAsync(
+        string displayName,
+        IReadOnlyList<string>? tags,
+        CancellationToken cancellationToken)
+    {
+        var existing = await FindAppRegistrationByDisplayNameAsync(displayName, cancellationToken);
+        if (existing is not null)
+        {
+            return new AppProvisioningResultDto
+            {
+                Status = ProvisioningStatus.SkippedExists,
+                DisplayName = existing.DisplayName,
+                ApplicationId = existing.ApplicationId,
+                AppId = existing.AppId,
+                Message = "App registration already exists."
+            };
+        }
+
+        try
+        {
+            var application = new Application
+            {
+                DisplayName = displayName,
+                Tags = tags?.ToList() ?? []
+            };
+
+            var created = await GraphRetryHelper.ExecuteWithRetryAsync(
+                ct => _graph.Applications.PostAsync(application, cancellationToken: ct),
+                cancellationToken);
+
+            return new AppProvisioningResultDto
+            {
+                Status = ProvisioningStatus.Created,
+                DisplayName = created?.DisplayName ?? displayName,
+                ApplicationId = created?.Id ?? string.Empty,
+                AppId = created?.AppId ?? string.Empty,
+                Message = "App registration created."
+            };
+        }
+        catch (Exception ex)
+        {
+            return ToProvisioningError(displayName, ex);
+        }
+    }
+
+    private async Task<AppProvisioningResultDto> CreateServicePrincipalCoreAsync(
+        string appId,
+        CancellationToken cancellationToken)
+    {
+        var existing = await FindServicePrincipalByAppIdAsync(appId, cancellationToken);
+        if (existing is not null)
+        {
+            return new AppProvisioningResultDto
+            {
+                Status = ProvisioningStatus.SkippedExists,
+                DisplayName = existing.DisplayName ?? string.Empty,
+                AppId = appId,
+                ServicePrincipalId = existing.Id ?? string.Empty,
+                Message = "Enterprise application (service principal) already exists."
+            };
+        }
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            try
+            {
+                var sp = new ServicePrincipal { AppId = appId };
+                var created = await GraphRetryHelper.ExecuteWithRetryAsync(
+                    ct => _graph.ServicePrincipals.PostAsync(sp, cancellationToken: ct),
+                    cancellationToken);
+
+                return new AppProvisioningResultDto
+                {
+                    Status = ProvisioningStatus.Created,
+                    DisplayName = created?.DisplayName ?? string.Empty,
+                    AppId = appId,
+                    ServicePrincipalId = created?.Id ?? string.Empty,
+                    Message = "Enterprise application (service principal) created."
+                };
+            }
+            catch (Exception ex) when (attempt == 0 && IsApplicationNotYetVisibleError(ex))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1.5), cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                return ToProvisioningError(displayName: string.Empty, ex, appId);
+            }
+        }
+
+        return ToProvisioningError(
+            string.Empty,
+            new InvalidOperationException("Service principal create failed after retry."),
+            appId);
+    }
+
+    private static bool IsApplicationNotYetVisibleError(Exception ex)
+    {
+        var message = ex.Message;
+        if (ex.InnerException is not null)
+            message += " " + ex.InnerException.Message;
+
+        return message.Contains("does not reference a valid application", StringComparison.OrdinalIgnoreCase)
+            || message.Contains("No application found", StringComparison.OrdinalIgnoreCase);
+    }
+
     public async Task<IReadOnlyList<string>> ListManifestAttributeKeysAsync(
         CancellationToken cancellationToken = default)
     {
@@ -929,6 +1064,42 @@ public sealed class EntraGraphService
         return CredentialAnalyzer.FromPasswordCredentials(sp.PasswordCredentials, "servicePrincipal", utcNow)
             .Concat(CredentialAnalyzer.FromPasswordCredentials(app?.PasswordCredentials, "application", utcNow))
             .ToList();
+    }
+
+    private async Task<ServicePrincipal?> FindServicePrincipalByAppIdAsync(
+        string appId,
+        CancellationToken cancellationToken)
+    {
+        var response = await GraphRetryHelper.ExecuteWithRetryAsync(
+            ct => _graph.ServicePrincipals.GetAsync(req =>
+            {
+                req.QueryParameters.Filter = $"appId eq '{EscapeOData(appId)}'";
+                req.QueryParameters.Select = ["id", "appId", "displayName"];
+                req.QueryParameters.Top = 1;
+            }, ct),
+            cancellationToken);
+
+        return response?.Value?.FirstOrDefault();
+    }
+
+    private static AppProvisioningResultDto ToProvisioningError(
+        string displayName,
+        Exception ex,
+        string? appId = null)
+    {
+        var message = ex switch
+        {
+            ODataError odata => odata.Error?.Message ?? odata.Message ?? ex.Message,
+            _ => ex.Message
+        };
+
+        return new AppProvisioningResultDto
+        {
+            Status = ProvisioningStatus.Error,
+            DisplayName = displayName,
+            AppId = appId ?? string.Empty,
+            Message = message.Trim()
+        };
     }
 
     private static string EscapeOData(string value) =>

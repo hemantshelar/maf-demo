@@ -74,6 +74,11 @@ public sealed class EntraAppInspectorAgent
         - After a tool returns, answer in plain language with the count, names, appIds/object IDs, and relevant dates or matched attributes from the tool result.
         - If the result includes both Count and Items, use Count as the total and Items as the displayed sample.
         - When unsure between app registration and service principal, prefer the exact words the user used; ask a clarifying question only if the prompt is genuinely ambiguous.
+
+        Workflow handoff (check-then-create):
+        - When answering whether a specific app registration exists (especially find_app_registration_by_display_name), end your reply with exactly one status line:
+          STATUS: EXISTS | displayName=... | applicationId=... | appId=...
+          or STATUS: NOT_FOUND | displayName=...
         """;
 
     private IList<AITool> CreateTools() =>

@@ -6,8 +6,8 @@ Audit Microsoft Entra ID service principals using deterministic Microsoft Graph 
 
 1. App registration **APP_REG_MAF_DEMO** in your tenant.
 2. Application permissions (admin consent required):
-   - `Application.Read.All`
-   - `Directory.Read.All`
+   - `Application.Read.All` and `Directory.Read.All` (CLI + read-only Chat)
+   - `Application.ReadWrite.All` (Chat workflow: create app registration + enterprise app)
 3. A client secret on the app registration.
 4. For Chat: Azure OpenAI resource + deployment.
 
@@ -35,6 +35,9 @@ The app prints the resolved path at startup (`User Secrets file: ...`), derived 
     "TenantId": "...",
     "ClientId": "fb3aebe7-c914-4c79-8da9-7ab77d84584c",
     "ClientSecret": "<secret Value from Entra portal>"
+  },
+  "Governance": {
+    "DefaultAppTags": [ "TagsMissing: true" ]
   },
   "Chat": {
     "Provider": "DockerModelRunner",
@@ -115,7 +118,24 @@ Verify the API: `curl http://localhost:12434/engines/v1/models`
 
 Set `Chat:Provider` to `AzureOpenAI` and provide endpoint, model deployment name, and API key (in `secrets.json` or env `AZURE_OPENAI_*`).
 
-### Example prompts
+### Agents and workflow
+
+Chat uses a **sequential MAF workflow** (`entra-app-check-and-create`):
+
+1. **EntraAppInspectorAgent** (`entra-app-inspector`) — read-only audits and existence checks.
+2. **EntraAppProvisionerAgent** (`entra-app-provisioner`) — create app registration + enterprise app when needed.
+
+Example lifecycle prompt:
+
+> Check if app registration named TEST_APP exists. If not, create it with default tags.
+
+Expected tool flow when `TEST_APP` is missing: `find_app_registration_by_display_name` → `create_app_registration` → `create_enterprise_app_for_registration`. When it already exists, only the find tool runs and create is skipped.
+
+Default manifest tags come from `Governance:DefaultAppTags` (default `TagsMissing: true`).
+
+**Duplicate-create protection:** `AppRegistrationCreateCoordinator` in Core serializes create operations per display name / appId and caches successful results for the Chat process lifetime. If the model invokes `create_app_registration` twice, only one Graph POST runs; the second call returns `SkippedExists` with the same ids. Tool calls are also forced serial (`AllowConcurrentInvocation = false`).
+
+### Example prompts (Inspector tools)
 
 | Prompt | Tool |
 |--------|------|
@@ -134,7 +154,15 @@ Set `Chat:Provider` to `AzureOpenAI` and provide endpoint, model deployment name
 | List orphan service principals | `get_orphan_service_principals` |
 | Run a full governance audit and summarize | `run_full_audit` then `export_audit_summary` |
 
-The assistant must use tools for factual answers and refuses write operations.
+The assistant must use tools for factual answers. Write operations (create app / enterprise app) run only in the Provisioner step of the workflow.
+
+### Manual verification (TEST_APP)
+
+1. Grant `Application.ReadWrite.All` on **APP_REG_MAF_DEMO** and re-consent.
+2. Add `Governance:DefaultAppTags` to User Secrets if you want non-default tags.
+3. Run Chat and ask: *Check if TEST_APP exists; if not create with default tags.*
+4. Confirm console shows `Invoking find_app_registration_by_display_name` then (if missing) `create_app_registration` and `create_enterprise_app_for_registration`. A duplicate `CreateAppRegistration` log line may appear; only one app registration should exist in Entra.
+5. In Entra portal, verify app registration **TEST_APP** has tag `TagsMissing: true` and an enterprise application exists for the same client ID.
 
 ## Terminology
 

@@ -19,7 +19,10 @@ internal static class ChatClientToolInvocationLogging
             ? LoggerFactory.Create(builder => builder.AddConsole().SetMinimumLevel(LogLevel.Debug))
             : null;
 
-        var client = new FunctionInvokingChatClient(inner, loggerFactory);
+        var client = new FunctionInvokingChatClient(inner, loggerFactory)
+        {
+            AllowConcurrentInvocation = false
+        };
         client.FunctionInvoker = async (context, cancellationToken) =>
         {
             var toolName = context.Function.Name ?? context.Function.GetType().Name;

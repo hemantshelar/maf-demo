@@ -5,7 +5,7 @@
 ## Quick start
 
 1. Right-click **EntraSpGovernance.Chat** (or **Cli**) → **Manage User Secrets** — paste from `src/EntraSpGovernance/user-secrets.template.json` and set **APP_REG_MAF_DEMO** credentials.
-2. Grant `Application.Read.All` and `Directory.Read.All` (admin consent).
+2. Grant `Application.Read.All` and `Directory.Read.All` (admin consent). For Chat check-and-create: also `Application.ReadWrite.All`.
 3. Build and run:
 
 ```powershell

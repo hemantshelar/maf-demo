@@ -28,7 +28,7 @@ catch (Exception ex)
 }
 
 var graphService = new EntraGraphService(graphClient, graphConfig.GraphPageSize);
-var appInspector = new EntraAppInspectorAgent(graphService);
+var governance = AppConfigurationBuilder.GetGovernanceOptions(hostAssembly);
 
 var (chatConfiguration, chatConfigSource) = AppConfigurationBuilder.BuildWithAppSettings(hostAssembly);
 var chatOptions = ChatClientFactory.GetChatOptions(chatConfiguration);
@@ -46,12 +46,12 @@ var enableToolDebugLog = string.Equals(
 var chatClient = ChatClientToolInvocationLogging.CreateFunctionInvokingClient(
     innerChatClient,
     enableStructuredLogging: enableToolDebugLog);
-AIAgent agent = appInspector.CreateAgent(chatClient);
-Console.WriteLine($"Agent: {agent.Name ?? "entra-app-inspector"}");
+AIAgent agent = EntraAppLifecycleWorkflow.BuildCheckAndCreateAgent(chatClient, graphService, governance);
+Console.WriteLine($"Agent: {agent.Name ?? "entra-app-check-and-create"}");
 
 var history = new List<ChatMessage>
 {
-    new(ChatRole.System, EntraAppInspectorAgent.SystemInstructions)
+    new(ChatRole.System, EntraAppLifecycleWorkflow.SystemInstructions)
 };
 
 while (true)

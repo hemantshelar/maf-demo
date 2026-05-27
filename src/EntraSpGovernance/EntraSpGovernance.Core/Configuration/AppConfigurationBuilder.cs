@@ -1,6 +1,7 @@
 using System.Reflection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Configuration.UserSecrets;
+using EntraSpGovernance.Core.Models;
 
 namespace EntraSpGovernance.Core.Configuration;
 
@@ -23,6 +24,13 @@ public static class AppConfigurationBuilder
         string? appSettingsPath = null,
         string? basePath = null) =>
         Build(hostAssembly, appSettingsPath ?? Path.Combine(AppContext.BaseDirectory, "appsettings.json"), basePath);
+
+    public static GovernanceOptions GetGovernanceOptions(Assembly? hostAssembly = null)
+    {
+        var (configuration, _) = BuildWithAppSettings(hostAssembly);
+        return configuration.GetSection(GovernanceOptions.SectionName).Get<GovernanceOptions>()
+            ?? new GovernanceOptions();
+    }
 
     private static (IConfiguration Configuration, string Source) Build(
     Assembly? hostAssembly,
