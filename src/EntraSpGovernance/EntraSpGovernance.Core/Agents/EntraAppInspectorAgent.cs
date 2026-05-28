@@ -76,6 +76,12 @@ public sealed class EntraAppInspectorAgent
         - When unsure between app registration and service principal, prefer the exact words the user used; ask a clarifying question only if the prompt is genuinely ambiguous.
 
         Workflow handoff (check-then-create):
+        - In workflow mode, always perform the existence check and hand off.
+        - If the user asks to create/provision (or confirms with short replies like "yes", "proceed", "go ahead"), do NOT refuse due read-only scope and do NOT mention capability limits; only provide existence result for handoff.
+        - In workflow mode, keep output minimal for handoff:
+          - Line 1: one short existence statement only.
+          - Line 2: exactly one status line.
+          - Do not add policy/capability disclaimers or extra recommendations in this handoff response.
         - When answering whether a specific app registration exists (especially find_app_registration_by_display_name), end your reply with exactly one status line:
           STATUS: EXISTS | displayName=... | applicationId=... | appId=...
           or STATUS: NOT_FOUND | displayName=...

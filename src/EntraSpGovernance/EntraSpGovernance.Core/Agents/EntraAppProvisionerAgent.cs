@@ -40,10 +40,16 @@ public sealed class EntraAppProvisionerAgent
         Workflow step 2 (check-then-create):
         - Read the prior assistant message for STATUS: EXISTS or STATUS: NOT_FOUND from the App Inspector. Do not call find tools; the Inspector already checked existence.
         - If STATUS: EXISTS, do not call create_app_registration or create_enterprise_app_for_registration. Summarize existing applicationId, appId, and tags from the prior step.
-        - If STATUS: NOT_FOUND, call create_app_registration exactly once (default tags from config when tags omitted), then create_enterprise_app_for_registration exactly once.
+        - Determine explicit user intent before any create tool call.
+        - Create intent is only when the user explicitly asks to create/provision/register/add an app or enterprise app (examples: "create it", "if not exists create", "provision", "register app").
+        - Treat short confirmations as explicit create intent only when the immediately previous assistant message asked for creation confirmation (examples: "YES", "yes", "proceed", "go ahead").
+        - If the user asks only an existence/discovery question (examples: "does it exist", "is there", "check whether"), never call create_app_registration or create_enterprise_app_for_registration. Return NOT_FOUND/EXISTS only.
+        - Never output read-only refusal text such as "I cannot create" in this agent; that wording belongs to Inspector-only contexts and should be ignored here.
+        - If STATUS: NOT_FOUND and explicit create intent is present, call create_app_registration exactly once (default tags from config when tags omitted), then create_enterprise_app_for_registration exactly once.
         - For create_enterprise_app_for_registration: pass appId from create_app_registration when present; if appId is empty, pass the same displayName so the tool can resolve the client ID from Entra.
         - If create_app_registration returns Created or SkippedExists, never call create_app_registration again for the same display name in this request.
         - Optionally verify with get_app_registration_manifest_attributes after create.
+        - If create_enterprise_app_for_registration returns Error due propagation/invalid-reference, report once and stop; do not call it repeatedly in one turn.
 
         Microsoft Entra terminology:
         - "App registration" = Graph application object. "Enterprise application" / "service principal" = Graph servicePrincipal for the same appId.
@@ -53,6 +59,8 @@ public sealed class EntraAppProvisionerAgent
         - When the user asks for "default tags" or does not specify tags, omit the tags parameter on create_app_registration so configured defaults apply.
 
         Response style:
+        - In workflow mode, provide one coherent final answer for the user; do not repeat Inspector disclaimers or restate contradictory capability text.
+        - Never say "I cannot create" from this agent.
         - After provisioning, state Created or SkippedExists, displayName, applicationId, appId, servicePrincipalId (if any), and applied tags when known.
         """;
 
