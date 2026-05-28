@@ -566,16 +566,27 @@ public sealed class EntraGraphService
             cancellationToken);
     }
 
-    public Task<AppProvisioningResultDto> CreateServicePrincipalForAppAsync(
-        string appId,
+    public async Task<AppProvisioningResultDto> CreateServicePrincipalForAppAsync(
+        string? appId,
+        string? displayName = null,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(appId))
-            throw new ArgumentException("appId is required.", nameof(appId));
+        var resolvedAppId = await ResolveAppClientIdAsync(appId, displayName, cancellationToken);
+        if (string.IsNullOrWhiteSpace(resolvedAppId))
+        {
+            return new AppProvisioningResultDto
+            {
+                Status = ProvisioningStatus.Error,
+                DisplayName = displayName ?? string.Empty,
+                Message =
+                    "appId (client ID) is required. Pass the appId from create_app_registration, " +
+                    "or pass displayName so the app can be resolved after create."
+            };
+        }
 
-        return _createCoordinator.ExecuteOnceAsync(
-            AppRegistrationCreateCoordinator.KeyForAppId(appId),
-            ct => CreateServicePrincipalCoreAsync(appId, ct),
+        return await _createCoordinator.ExecuteOnceAsync(
+            AppRegistrationCreateCoordinator.KeyForAppId(resolvedAppId),
+            ct => CreateServicePrincipalCoreAsync(resolvedAppId, ct),
             cancellationToken);
     }
 
@@ -587,12 +598,17 @@ public sealed class EntraGraphService
         var existing = await FindAppRegistrationByDisplayNameAsync(displayName, cancellationToken);
         if (existing is not null)
         {
+            var (_, existingAppId) = await EnsureApplicationIdsAsync(
+                null, existing.DisplayName, cancellationToken);
+            if (string.IsNullOrWhiteSpace(existingAppId))
+                existingAppId = existing.AppId;
+
             return new AppProvisioningResultDto
             {
                 Status = ProvisioningStatus.SkippedExists,
                 DisplayName = existing.DisplayName,
                 ApplicationId = existing.ApplicationId,
-                AppId = existing.AppId,
+                AppId = existingAppId,
                 Message = "App registration already exists."
             };
         }
@@ -609,12 +625,28 @@ public sealed class EntraGraphService
                 ct => _graph.Applications.PostAsync(application, cancellationToken: ct),
                 cancellationToken);
 
+            var (applicationId, clientAppId) = await EnsureApplicationIdsAsync(
+                created, displayName, cancellationToken);
+
+            if (string.IsNullOrWhiteSpace(clientAppId))
+            {
+                return new AppProvisioningResultDto
+                {
+                    Status = ProvisioningStatus.Error,
+                    DisplayName = displayName,
+                    ApplicationId = applicationId,
+                    Message =
+                        "App registration was created but appId (client ID) is not available yet. " +
+                        "Call create_enterprise_app_for_registration with the same displayName to resolve appId, or retry shortly."
+                };
+            }
+
             return new AppProvisioningResultDto
             {
                 Status = ProvisioningStatus.Created,
                 DisplayName = created?.DisplayName ?? displayName,
-                ApplicationId = created?.Id ?? string.Empty,
-                AppId = created?.AppId ?? string.Empty,
+                ApplicationId = applicationId,
+                AppId = clientAppId,
                 Message = "App registration created."
             };
         }
@@ -1064,6 +1096,65 @@ public sealed class EntraGraphService
         return CredentialAnalyzer.FromPasswordCredentials(sp.PasswordCredentials, "servicePrincipal", utcNow)
             .Concat(CredentialAnalyzer.FromPasswordCredentials(app?.PasswordCredentials, "application", utcNow))
             .ToList();
+    }
+
+    private async Task<string?> ResolveAppClientIdAsync(
+        string? appId,
+        string? displayName,
+        CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrWhiteSpace(appId))
+            return appId.Trim();
+
+        if (string.IsNullOrWhiteSpace(displayName))
+            return null;
+
+        var registration = await FindAppRegistrationByDisplayNameAsync(displayName, cancellationToken);
+        return string.IsNullOrWhiteSpace(registration?.AppId) ? null : registration.AppId;
+    }
+
+    private async Task<(string ApplicationId, string AppId)> EnsureApplicationIdsAsync(
+        Application? created,
+        string displayName,
+        CancellationToken cancellationToken)
+    {
+        var applicationId = created?.Id ?? string.Empty;
+        var appId = created?.AppId ?? string.Empty;
+
+        if (!string.IsNullOrWhiteSpace(applicationId) && !string.IsNullOrWhiteSpace(appId))
+            return (applicationId, appId);
+
+        Application? hydrated = null;
+        if (!string.IsNullOrWhiteSpace(applicationId))
+            hydrated = await GetApplicationByObjectIdAsync(applicationId, cancellationToken);
+        else if (!string.IsNullOrWhiteSpace(appId))
+            hydrated = await GetApplicationByAppIdAsync(appId, cancellationToken);
+
+        if (hydrated is not null)
+        {
+            applicationId = hydrated.Id ?? applicationId;
+            appId = hydrated.AppId ?? appId;
+        }
+
+        if (string.IsNullOrWhiteSpace(appId) && !string.IsNullOrWhiteSpace(applicationId))
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1.5), cancellationToken);
+            var retry = await GetApplicationByObjectIdAsync(applicationId, cancellationToken);
+            if (retry is not null)
+            {
+                applicationId = retry.Id ?? applicationId;
+                appId = retry.AppId ?? appId;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(applicationId) && !string.IsNullOrWhiteSpace(appId))
+            return (applicationId, appId);
+
+        var found = await FindAppRegistrationByDisplayNameAsync(displayName, cancellationToken);
+        if (found is not null)
+            return (found.ApplicationId, found.AppId);
+
+        return (applicationId, appId);
     }
 
     private async Task<ServicePrincipal?> FindServicePrincipalByAppIdAsync(

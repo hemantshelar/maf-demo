@@ -135,6 +135,8 @@ Default manifest tags come from `Governance:DefaultAppTags` (default `TagsMissin
 
 **Duplicate-create protection:** `AppRegistrationCreateCoordinator` in Core serializes create operations per display name / appId and caches successful results for the Chat process lifetime. If the model invokes `create_app_registration` twice, only one Graph POST runs; the second call returns `SkippedExists` with the same ids. Tool calls are also forced serial (`AllowConcurrentInvocation = false`).
 
+**appId after create:** If Graph POST returns without `appId`, Core re-fetches the application (with a short delay) before failing. `create_enterprise_app_for_registration` accepts `displayName` when `appId` is missing so the client ID can be resolved from Entra instead of throwing.
+
 ### Example prompts (Inspector tools)
 
 | Prompt | Tool |

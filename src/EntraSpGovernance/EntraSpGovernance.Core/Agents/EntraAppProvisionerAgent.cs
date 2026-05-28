@@ -40,7 +40,8 @@ public sealed class EntraAppProvisionerAgent
         Workflow step 2 (check-then-create):
         - Read the prior assistant message for STATUS: EXISTS or STATUS: NOT_FOUND from the App Inspector. Do not call find tools; the Inspector already checked existence.
         - If STATUS: EXISTS, do not call create_app_registration or create_enterprise_app_for_registration. Summarize existing applicationId, appId, and tags from the prior step.
-        - If STATUS: NOT_FOUND, call create_app_registration exactly once (default tags from config when tags omitted), then create_enterprise_app_for_registration exactly once using the appId returned from create_app_registration.
+        - If STATUS: NOT_FOUND, call create_app_registration exactly once (default tags from config when tags omitted), then create_enterprise_app_for_registration exactly once.
+        - For create_enterprise_app_for_registration: pass appId from create_app_registration when present; if appId is empty, pass the same displayName so the tool can resolve the client ID from Entra.
         - If create_app_registration returns Created or SkippedExists, never call create_app_registration again for the same display name in this request.
         - Optionally verify with get_app_registration_manifest_attributes after create.
 
@@ -74,11 +75,12 @@ public sealed class EntraAppProvisionerAgent
         return _graph.CreateAppRegistrationAsync(displayName, effectiveTags, cancellationToken);
     }
 
-    [Description("Create an enterprise application (service principal) for an existing app registration appId (client ID). Call at most once per appId. Idempotent if SP already exists.")]
+    [Description("Create an enterprise application (service principal) for an existing app registration. Call at most once per app. Idempotent if SP already exists.")]
     private Task<AppProvisioningResultDto> CreateEnterpriseAppForRegistration(
-        [Description("Application (client) ID GUID returned from create_app_registration. Do not guess or invent.")] string appId,
+        [Description("Application (client) ID GUID from create_app_registration. Prefer this when available.")] string? appId = null,
+        [Description("Exact app registration display name. Use when appId was empty after create; resolves client ID from Entra.")] string? displayName = null,
         CancellationToken cancellationToken = default) =>
-        _graph.CreateServicePrincipalForAppAsync(appId, cancellationToken);
+        _graph.CreateServicePrincipalForAppAsync(appId, displayName, cancellationToken);
 
     [Description("Manifest tags and parsed attributes for one app registration. Use to verify tags after create.")]
     private Task<ApplicationManifestAttributesDto?> GetAppRegistrationManifestAttributes(
