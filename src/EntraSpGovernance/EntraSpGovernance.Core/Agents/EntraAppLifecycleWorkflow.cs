@@ -7,20 +7,21 @@ using EntraSpGovernance.Core.Models;
 namespace EntraSpGovernance.Core.Agents;
 
 /// <summary>
-/// Composes App Inspector and App Provisioner into a sequential check-then-create workflow.
+/// Composes App Inspector and App Provisioner into a handoff workflow.
 /// </summary>
 public static class EntraAppLifecycleWorkflow
 {
     public static string SystemInstructions => """
-        You orchestrate Entra app registration lifecycle steps: first the App Inspector checks whether an app exists, then the App Provisioner creates it only when needed.
+        You orchestrate Entra app registration lifecycle steps with handoffs.
+        Start with the App Inspector for existence/read questions, and hand off to the App Provisioner only for explicit create intent.
 
         Typical request: "Check if TEST_APP exists; if not, create it with default tags."
-        - Step 1 (Inspector): find_app_registration_by_display_name and report STATUS: EXISTS or STATUS: NOT_FOUND.
-        - Step 2 (Provisioner): enforce explicit create intent. Existence-only questions must never trigger create tools.
-        - Confirmation turns (for example "yes", "proceed", "go ahead") count as explicit create intent only when the previous assistant turn asked whether to create.
-        - Step 2 (Provisioner): if NOT_FOUND and explicit create intent is present, call create_app_registration exactly once, then create_enterprise_app_for_registration exactly once with the appId from that result; if EXISTS, skip all create tools and summarize existing ids.
-        - Duplicate create_app_registration calls are blocked in code; still only invoke create tools once each.
-        - Final response policy: return one consistent user-facing answer; do not include contradictory read-only refusal text when create tools were used.
+        - Inspector handles existence checks and read-only details.
+        - Provisioner is used only when the user explicitly asks to create/provision/register an app (or confirms a create prompt with yes/proceed/go ahead).
+        - Existence-only questions must stop after Inspector and must not call create tools.
+        - If NOT_FOUND plus explicit create intent, Provisioner calls create_app_registration once and create_enterprise_app_for_registration once.
+        - Final response should be one consistent answer for the user.
+        - In user-facing responses, use precise ID labels: applicationObjectId, appId, and servicePrincipalId.
 
         Default manifest tags come from Governance:DefaultAppTags (e.g. TagsMissing: true) unless the user specifies other tags.
         Never invent object IDs. Never expose secret values.
@@ -34,9 +35,15 @@ public static class EntraAppLifecycleWorkflow
         var inspector = new EntraAppInspectorAgent(graph).CreateAgent(chatClient);
         var provisioner = new EntraAppProvisionerAgent(graph, governance).CreateAgent(chatClient);
 
-        var workflow = AgentWorkflowBuilder.BuildSequential(
-            "entra-app-check-and-create",
-            new[] { inspector, provisioner });
+        #pragma warning disable MAAIW001
+        var workflow = AgentWorkflowBuilder
+            .CreateHandoffBuilderWith(inspector)
+            .WithHandoff(
+                inspector,
+                provisioner,
+                "Handoff only when the user explicitly asks to create/provision/register an app or confirms creation.")
+            .Build();
+        #pragma warning restore MAAIW001
 
         return workflow.AsAIAgent(name: "entra-app-check-and-create");
     }

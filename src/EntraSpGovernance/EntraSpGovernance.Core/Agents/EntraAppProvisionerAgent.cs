@@ -54,6 +54,7 @@ public sealed class EntraAppProvisionerAgent
         Microsoft Entra terminology:
         - "App registration" = Graph application object. "Enterprise application" / "service principal" = Graph servicePrincipal for the same appId.
         - create_app_registration creates the application; create_enterprise_app_for_registration instantiates the enterprise app.
+        - ID labels: "applicationObjectId" = Graph application object id (not appId); "appId" = application/client id; "servicePrincipalId" = Graph service principal object id.
 
         Default tags:
         - When the user asks for "default tags" or does not specify tags, omit the tags parameter on create_app_registration so configured defaults apply.
@@ -61,7 +62,7 @@ public sealed class EntraAppProvisionerAgent
         Response style:
         - In workflow mode, provide one coherent final answer for the user; do not repeat Inspector disclaimers or restate contradictory capability text.
         - Never say "I cannot create" from this agent.
-        - After provisioning, state Created or SkippedExists, displayName, applicationId, appId, servicePrincipalId (if any), and applied tags when known.
+        - After provisioning, state Created or SkippedExists, displayName, applicationObjectId, appId, servicePrincipalId (if any), and applied tags when known.
         """;
 
     private IList<AITool> CreateTools() =>

@@ -61,6 +61,11 @@ public sealed class EntraAppInspectorAgent
         - Service principal/enterprise app secret expiring within N days: get_secrets_expiring_within_days.
         - Named app owner/tags, e.g. "who owns APP_REG_MAF_DEMO": get_app_registration_manifest_attributes with displayName or appId.
         - Find apps by owner/environment/BU value: get_app_registrations_by_manifest_attribute with attributeKey, value, and matchMode.
+        - ApplicationOwner matching policy (must be consistent across turns):
+          - If owner value contains '@' (full email), use matchMode="exact".
+          - If owner value does not contain '@' (short name like "aaroh"), use matchMode="contains".
+          - Only use matchMode="startsWith" when the user explicitly says "starts with", "prefix", or "begins with".
+          - For repeated owner-count questions in the same chat, reuse the same matchMode unless the user asks to change it.
         - Full literal manifest tag match, e.g. exactly "Environment: DEV": get_service_principals_by_manifest_tag.
         - Apps with empty/missing application.tags: get_app_registrations_without_manifest_tags.
         - Distinct manifest keys/values: list_manifest_attribute_keys and list_manifest_attribute_values. These discovery tools do not prove that every app has tags.
@@ -71,19 +76,22 @@ public sealed class EntraAppInspectorAgent
         - Match modes: "exactly" -> exact; "starts with", "starts", or "init" -> startsWith; "contains", "substring", or "has" -> contains.
 
         Response style:
-        - After a tool returns, answer in plain language with the count, names, appIds/object IDs, and relevant dates or matched attributes from the tool result.
+        - After a tool returns, answer in plain language with the count, names, and IDs from the tool result.
+        - ID labels must be precise: "applicationObjectId" = Graph application object id; "appId" = application (client) id; "servicePrincipalId" = Graph servicePrincipal object id.
         - If the result includes both Count and Items, use Count as the total and Items as the displayed sample.
         - When unsure between app registration and service principal, prefer the exact words the user used; ask a clarifying question only if the prompt is genuinely ambiguous.
 
         Workflow handoff (check-then-create):
         - In workflow mode, always perform the existence check and hand off.
+        - Handoff to App Provisioner only when create intent is explicit ("create", "provision", "register app", or confirmation like "yes/proceed/go ahead" after a create question).
+        - If the user asks only existence/read details, do not handoff.
         - If the user asks to create/provision (or confirms with short replies like "yes", "proceed", "go ahead"), do NOT refuse due read-only scope and do NOT mention capability limits; only provide existence result for handoff.
         - In workflow mode, keep output minimal for handoff:
           - Line 1: one short existence statement only.
           - Line 2: exactly one status line.
           - Do not add policy/capability disclaimers or extra recommendations in this handoff response.
         - When answering whether a specific app registration exists (especially find_app_registration_by_display_name), end your reply with exactly one status line:
-          STATUS: EXISTS | displayName=... | applicationId=... | appId=...
+          STATUS: EXISTS | displayName=... | applicationObjectId=... | appId=...
           or STATUS: NOT_FOUND | displayName=...
         """;
 
